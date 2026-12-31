@@ -635,6 +635,158 @@ function suiteName(xml) {
 }
 
 /**
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+function parseCount(value) {
+  const text = String(value || "").trim();
+  if (!text) {
+    return null;
+  }
+  if (!/^[0-9]+$/.test(text)) {
+    return null;
+  }
+  return Number(text);
+}
+
+/**
+ * @param {string} xml
+ * @returns {{ start: number, end: number, attrs: string, inner: string }[]}
+ */
+function topLevelSuites(xml) {
+  /** @type {{ start: number, end: number, attrs: string, inner: string }[]} */
+  const suites = [];
+  const openRe = /<testsuite\b([^>]*)>/gi;
+  let match;
+  while ((match = openRe.exec(xml))) {
+    const start = match.index;
+    const attrs = match[1] || "";
+    const selfClosing = /\/\s*$/.test(attrs);
+    if (selfClosing) {
+      suites.push({ start, end: openRe.lastIndex, attrs, inner: "" });
+      continue;
+    }
+    const close = xml.toLowerCase().indexOf("</testsuite>", openRe.lastIndex);
+    if (close < 0) {
+      return [];
+    }
+    const end = close + "</testsuite>".length;
+    suites.push({ start, end, attrs, inner: xml.slice(openRe.lastIndex, close) });
+    openRe.lastIndex = end;
+  }
+  return suites;
+}
+
+/**
+ * Count tests from JUnit XML. Does not change failure parsing.
+ *
+ * @param {unknown} xml
+ * @returns {{ status: "counted" | "error", executed: number | null, skipped: number | null, failed: number | null, message: string }}
+ */
+function parseJunitCounts(xml) {
+  const text = stripBom(xml);
+  if (!String(text).trim()) {
+    return { status: "error", executed: null, skipped: null, failed: null, message: "JUnit file is empty" };
+  }
+  if (!/<testsuites?\b/i.test(text) && !/<testcase\b/i.test(text)) {
+    return { status: "error", executed: null, skipped: null, failed: null, message: "JUnit file has no testsuite" };
+  }
+
+  const suitesTag = text.match(/<testsuites\b([^>]*)>/i);
+  if (suitesTag) {
+    const tests = parseCount(attr(suitesTag[1], "tests"));
+    const skipped = parseCount(attr(suitesTag[1], "skipped")) || 0;
+    const failures = parseCount(attr(suitesTag[1], "failures")) || 0;
+    const errors = parseCount(attr(suitesTag[1], "errors")) || 0;
+    if (tests != null) {
+      if (skipped > tests) {
+        return {
+          status: "error",
+          executed: null,
+          skipped: null,
+          failed: null,
+          message: "JUnit skipped count is larger than tests",
+        };
+      }
+      return {
+        status: "counted",
+        executed: tests - skipped,
+        skipped,
+        failed: failures + errors,
+        message: "junit testsuites attributes",
+      };
+    }
+  }
+
+  const suites = topLevelSuites(text);
+  if (suites.length) {
+    let tests = 0;
+    let skipped = 0;
+    let failed = 0;
+    let sawTests = false;
+    for (const suite of suites) {
+      const suiteTests = parseCount(attr(suite.attrs, "tests"));
+      const suiteSkipped = parseCount(attr(suite.attrs, "skipped"));
+      const suiteFailures = parseCount(attr(suite.attrs, "failures")) || 0;
+      const suiteErrors = parseCount(attr(suite.attrs, "errors")) || 0;
+      if (suiteTests == null) {
+        const cases = suite.inner.match(/<testcase\b/gi) || [];
+        const skippedCases = suite.inner.match(/<skipped\b/gi) || [];
+        tests += cases.length;
+        skipped += skippedCases.length;
+        failed += (suite.inner.match(/<(failure|error)\b/gi) || []).length;
+        sawTests = true;
+        continue;
+      }
+      sawTests = true;
+      tests += suiteTests;
+      skipped += suiteSkipped || 0;
+      failed += suiteFailures + suiteErrors;
+    }
+    if (!sawTests) {
+      return { status: "error", executed: null, skipped: null, failed: null, message: "JUnit counts are missing" };
+    }
+    if (skipped > tests) {
+      return {
+        status: "error",
+        executed: null,
+        skipped: null,
+        failed: null,
+        message: "JUnit skipped count is larger than tests",
+      };
+    }
+    return {
+      status: "counted",
+      executed: tests - skipped,
+      skipped,
+      failed,
+      message: "junit testsuite attributes",
+    };
+  }
+
+  const cases = text.match(/<testcase\b[\s\S]*?(?:\/>|<\/testcase>)/gi) || [];
+  if (!cases.length) {
+    return { status: "error", executed: null, skipped: null, failed: null, message: "JUnit file has no test cases or counts" };
+  }
+  let skipped = 0;
+  let failed = 0;
+  for (const item of cases) {
+    if (/<skipped\b/i.test(item)) {
+      skipped += 1;
+    } else if (/<(failure|error)\b/i.test(item)) {
+      failed += 1;
+    }
+  }
+  return {
+    status: "counted",
+    executed: cases.length - skipped,
+    skipped,
+    failed,
+    message: "junit testcase elements",
+  };
+}
+
+/**
  * @param {unknown} xml
  * @returns {{ test_id: string | null, message: string, expected: string | null, actual: string | null, log_excerpt: string[] }[]}
  */
@@ -668,7 +820,7 @@ function parseJunit(xml) {
   return failures;
 }
 
-module.exports = { parseJunit, suiteName, stripBom };
+module.exports = { parseJunit, parseJunitCounts, suiteName, stripBom };
 
 
 /***/ },

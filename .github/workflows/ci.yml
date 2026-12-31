@@ -580,6 +580,61 @@ jobs:
           node actions/static-check/dist/cli.js --working-directory $dir --scope all
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  work-count-linux:
+    name: work-count-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies
+        run: npm ci
+      - name: Count files, missing reports, and stale cleanup
+        run: node --test test/work-count.test.js test/counts.test.js
+
+  work-count-windows:
+    name: work-count-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies
+        run: npm ci
+      - name: Count files, missing reports, and stale cleanup
+        run: node --test test/work-count.test.js test/counts.test.js
+      - name: work-count runs when the caller shell is Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $filtered = @()
+          foreach ($part in ($env:PATH -split ';')) {
+            if ([string]::IsNullOrWhiteSpace($part)) { continue }
+            if ($part -match '(?i)[\\/]PowerShell[\\/]7') { continue }
+            if ($part -match '(?i)pwsh') { continue }
+            $filtered += $part
+          }
+          $env:PATH = ($filtered -join ';')
+          if ($PSVersionTable.PSVersion.Major -ne 5) {
+            throw ("expected Windows PowerShell 5.1, got {0}" -f $PSVersionTable.PSVersion)
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'work-count-ps51'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $junit = Join-Path $dir 'junit.xml'
+          Copy-Item -LiteralPath 'test/fixtures/counts/junit-zero.xml' -Destination $junit
+          $out = Join-Path $dir 'work-count-test.json'
+          $env:INPUT_JOB = 'test'
+          $env:INPUT_MODE = 'count'
+          Set-Item -Path 'Env:INPUT_JUNIT-PATH' -Value $junit
+          Set-Item -Path 'Env:INPUT_OUTPUT-PATH' -Value $out
+          node actions/work-count/dist/index.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $count = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+          if ($count.status -ne 'counted' -or [int]$count.executed -ne 0) {
+            throw ("unexpected count: {0}" -f ($count | ConvertTo-Json -Compress))
+          }
+          $env:INPUT_MODE = 'clean'
+          node actions/work-count/dist/index.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath $junit) {
+            throw 'stale JUnit file was not removed'
+          }
+
   ci-gate:
     name: ci-gate
     if: always()
