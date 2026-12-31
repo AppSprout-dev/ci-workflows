@@ -80,7 +80,7 @@
         "replace": "return left + right\n\nvalue: str = add(1, 2)",
         "expect_matches": 1
       },
-      "expect": { "gate": "red", "signal": { "job": "static-check" } },
+      "expect": { "gate": "red", "signal": { "job": "static-check", "static_check_rule": "invalid-assignment" } },
       "targets": "static-check",
       "source": "v0.3.0 design"
     },
@@ -92,7 +92,7 @@
         "file": "fixtures/repo-gate/static-pass/.ci/static-check-baseline.json",
         "contents": "{\n  \"version\": 1,\n  \"entries\": [\n    { \"rule\": \"invalid-assignment\", \"path\": \"app.py\", \"hash\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" }\n  ]\n}\n"
       },
-      "expect": { "gate": "red", "signal": { "job": "static-check" } },
+      "expect": { "gate": "red", "signal": { "job": "static-check", "message_contains": "baseline" } },
       "targets": "static-check baseline",
       "source": "v0.3.0 design"
     },

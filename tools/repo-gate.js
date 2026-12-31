@@ -18,7 +18,14 @@ const ROOT = path.resolve(__dirname, "..");
  * @param {string} message
  * @param {Record<string, unknown>} [extra]
  */
+function cleanStaticFixture() {
+  const staticDir = path.join(ROOT, "fixtures/repo-gate/static-pass");
+  fs.rmSync(path.join(staticDir, "static-check.json"), { force: true });
+  fs.rmSync(path.join(staticDir, ".ruff_cache"), { recursive: true, force: true });
+}
+
 function fail(message, extra) {
+  cleanStaticFixture();
   const summary = {
     schema_version: "1.2.0",
     repo: process.env.GITHUB_REPOSITORY || "local/ci-workflows",
@@ -167,13 +174,23 @@ function main() {
   }
 
   const staticDir = path.join(ROOT, "fixtures/repo-gate/static-pass");
+  const reportPath = path.join(staticDir, "static-check.json");
   const staticRun = spawnSync(
     process.execPath,
-    [path.join(ROOT, "actions/static-check/dist/cli.js"), "--working-directory", staticDir, "--scope", "all", "--mode", "enforce"],
+    [
+      path.join(ROOT, "actions/static-check/dist/cli.js"),
+      "--working-directory",
+      staticDir,
+      "--scope",
+      "all",
+      "--mode",
+      "enforce",
+      "--base",
+      "HEAD",
+    ],
     { cwd: ROOT, encoding: "utf8" },
   );
   if (staticRun.status !== 0) {
-    const reportPath = path.join(staticDir, "static-check.json");
     let rule = "static-check";
     if (fs.existsSync(reportPath)) {
       try {
@@ -193,6 +210,7 @@ function main() {
       rule,
     });
   }
+  cleanStaticFixture();
 
   writeJson(path.join(ROOT, "ci-summary.json"), {
     schema_version: "1.2.0",

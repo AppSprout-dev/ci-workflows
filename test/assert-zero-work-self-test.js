@@ -69,10 +69,10 @@ async function main() {
     return;
   }
   if (mode === "allow") {
-    const gate = conclusion(map, "zero-work-allow-self-test / ci-gate");
-    console.log(`allow ci-gate=${gate}`);
-    if (gate !== "success") {
-      throw new Error("an allowlisted zero-test job must pass ci-gate");
+    const job = conclusion(map, "zero-work-allow-self-test");
+    console.log(`allow job=${job}`);
+    if (job !== "success") {
+      throw new Error("an allowlisted zero-test job must pass ci-gate and appear in the summary");
     }
     return;
   }

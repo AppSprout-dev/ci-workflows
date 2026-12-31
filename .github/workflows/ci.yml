@@ -513,6 +513,19 @@ jobs:
           INPUT_TEST-COMMAND: "test"
           INPUT_BUILD-COMMAND: "build"
         run: node actions/ci-gate/src/index.js
+      - name: Docs-only is not applicable under the zero-work guard
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"false","docs_only":"true"}},"docs":{"result":"success"},"lint":{"result":"skipped"},"test":{"result":"skipped"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: "build"
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test
+        run: |
+          set -euo pipefail
+          node actions/ci-gate/src/index.js | tee /tmp/docs-only-zero-work.txt
+          grep -F "zero-work: not-applicable (docs-only)" /tmp/docs-only-zero-work.txt
       - name: Prepare a mixed history
         id: mixed_history
         run: bash test/prepare-path-history.sh mixed .path-filter-self-test/mixed >> "$GITHUB_OUTPUT"
@@ -690,6 +703,23 @@ jobs:
             exit 1
           fi
           echo "enforce correctly failed ci-gate for a zero-test job"
+      - name: A filtered run that selects nothing is the same zero-work failure
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"success"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "pytest -k nothing_matches"
+          INPUT_BUILD-COMMAND: ""
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test
+          INPUT_WORK-COUNT-DIR: work-count-artifacts
+        run: |
+          set -euo pipefail
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted a filtered run that selected nothing" >&2
+            exit 1
+          fi
+          echo "enforce correctly failed ci-gate for a filtered run that selected nothing"
 
   zero-work-report-self-test:
     name: zero-work-report-self-test
@@ -722,15 +752,47 @@ jobs:
     name: zero-work-allow-self-test
     needs: zero-work-off-self-test
     if: always()
-    uses: ./.github/workflows/fast-gate.yml
-    with:
-      runs-on: '["ubuntu-latest"]'
-      lint-command: python3 -c "print('lint')"
-      test-command: python3 run_tests.py
-      docs-command: test -f README.md
-      working-directory: fixtures/zero-tests-allow
-      zero-work-guard: enforce
-      timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Place the committed allow file at the caller repo root
+        run: |
+          set -euo pipefail
+          mkdir -p .ci
+          cp fixtures/zero-tests-allow/.ci/zero-work-allow.json .ci/zero-work-allow.json
+      - name: Zero-test command still exits 0
+        working-directory: fixtures/zero-tests-allow
+        env:
+          CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
+        run: python3 run_tests.py
+      - name: Count the empty run
+        uses: ./actions/work-count
+        with:
+          job: test
+          junit-path: ${{ runner.temp }}/junit.xml
+          output-path: ${{ runner.temp }}/work-count-test.json
+      - name: Allowlisted zero-test job passes ci-gate and appears in the summary
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"success"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: ""
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test
+        run: |
+          set -euo pipefail
+          mkdir -p work-count-artifacts/work-count-test
+          cp "${RUNNER_TEMP}/work-count-test.json" work-count-artifacts/work-count-test/work-count-test.json
+          export INPUT_WORK-COUNT-DIR=work-count-artifacts
+          node actions/ci-gate/src/index.js | tee /tmp/allow-zero-work.txt
+          grep -F "zero-work: opted-out" /tmp/allow-zero-work.txt
+          export INPUT_WORK-COUNT-DIR=work-count-artifacts
+          export INPUT_JUNIT-DIR=junit-artifacts
+          export INPUT_OUTPUT-PATH=ci-summary.json
+          export INPUT_TEST-COMMAND=test
+          node actions/ci-summary/src/index.js
+          node -e 'const s=require("./ci-summary.json"); const job=s.jobs.find((j)=>j.job==="test"); if (!job || !job.work || job.work.verdict!=="opted-out") { console.error(JSON.stringify(s,null,2)); process.exit(1);} console.log("allowlisted job recorded as opted-out");'
 
   zero-work-self-test-results:
     name: zero-work-self-test-results
