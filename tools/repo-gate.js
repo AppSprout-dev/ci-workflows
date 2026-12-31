@@ -14,16 +14,16 @@ const { parseJunit } = require("../lib/junit");
 
 const ROOT = path.resolve(__dirname, "..");
 
-/**
- * @param {string} message
- * @param {Record<string, unknown>} [extra]
- */
 function cleanStaticFixture() {
   const staticDir = path.join(ROOT, "fixtures/repo-gate/static-pass");
   fs.rmSync(path.join(staticDir, "static-check.json"), { force: true });
   fs.rmSync(path.join(staticDir, ".ruff_cache"), { recursive: true, force: true });
 }
 
+/**
+ * @param {string} message
+ * @param {Record<string, unknown>} [extra]
+ */
 function fail(message, extra) {
   cleanStaticFixture();
   const summary = {

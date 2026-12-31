@@ -273,12 +273,12 @@ jobs:
           INPUT_BUILD-COMMAND: "build"
           INPUT_ZERO-WORK-GUARD: enforce
           INPUT_ZERO-WORK-JOBS: test
+          INPUT_WORK-COUNT-DIR: /tmp/work-count-artifacts
         run: |
           set -euo pipefail
           mkdir -p /tmp/work-count-artifacts/work-count-test
           printf '%s\n' '{"format_version":1,"job":"test","kind":"tests","source":"junit","executed":0,"skipped":0,"failed":0,"files_checked":null,"status":"counted"}' \
             > /tmp/work-count-artifacts/work-count-test/work-count-test.json
-          export INPUT_WORK-COUNT-DIR=/tmp/work-count-artifacts
           if node actions/ci-gate/src/index.js; then
             echo "ci-gate accepted a zero-test job under enforce" >&2
             exit 1
@@ -693,11 +693,11 @@ jobs:
           INPUT_BUILD-COMMAND: ""
           INPUT_ZERO-WORK-GUARD: enforce
           INPUT_ZERO-WORK-JOBS: test
+          INPUT_WORK-COUNT-DIR: work-count-artifacts
         run: |
           set -euo pipefail
           mkdir -p work-count-artifacts/work-count-test
           cp "${RUNNER_TEMP}/work-count-test.json" work-count-artifacts/work-count-test/work-count-test.json
-          export INPUT_WORK-COUNT-DIR=work-count-artifacts
           if node actions/ci-gate/src/index.js; then
             echo "ci-gate accepted a zero-test job under enforce" >&2
             exit 1
@@ -723,7 +723,9 @@ jobs:
 
   zero-work-report-self-test:
     name: zero-work-report-self-test
-    needs: zero-work-enforce-self-test
+    needs:
+      - zero-work-enforce-self-test
+      - history-self-test
     if: always()
     uses: ./.github/workflows/fast-gate.yml
     with:
@@ -780,17 +782,15 @@ jobs:
           INPUT_BUILD-COMMAND: ""
           INPUT_ZERO-WORK-GUARD: enforce
           INPUT_ZERO-WORK-JOBS: test
+          INPUT_WORK-COUNT-DIR: work-count-artifacts
+          INPUT_JUNIT-DIR: junit-artifacts
+          INPUT_OUTPUT-PATH: ci-summary.json
         run: |
           set -euo pipefail
           mkdir -p work-count-artifacts/work-count-test
           cp "${RUNNER_TEMP}/work-count-test.json" work-count-artifacts/work-count-test/work-count-test.json
-          export INPUT_WORK-COUNT-DIR=work-count-artifacts
           node actions/ci-gate/src/index.js | tee /tmp/allow-zero-work.txt
           grep -F "zero-work: opted-out" /tmp/allow-zero-work.txt
-          export INPUT_WORK-COUNT-DIR=work-count-artifacts
-          export INPUT_JUNIT-DIR=junit-artifacts
-          export INPUT_OUTPUT-PATH=ci-summary.json
-          export INPUT_TEST-COMMAND=test
           node actions/ci-summary/src/index.js
           node -e 'const s=require("./ci-summary.json"); const job=s.jobs.find((j)=>j.job==="test"); if (!job || !job.work || job.work.verdict!=="opted-out") { console.error(JSON.stringify(s,null,2)); process.exit(1);} console.log("allowlisted job recorded as opted-out");'
 
