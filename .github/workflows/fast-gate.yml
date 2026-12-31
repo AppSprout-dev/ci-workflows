@@ -223,7 +223,7 @@ jobs:
           mode: ${{ inputs.static-check }}
           stage: fast
           working-directory: ${{ inputs.working-directory }}
-          base-sha: ${{ github.event.pull_request.base.sha || github.event.before }}
+          base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           github-token: ${{ github.token }}
           require-dependencies: ${{ inputs.static-check-install-command == '' && 'true' || 'false' }}
           install-command: ${{ inputs.static-check-install-command }}
@@ -333,7 +333,7 @@ jobs:
           job-id: lint
           command: ${{ inputs.lint-command }}
           working-directory: ${{ inputs.working-directory }}
-          base-sha: ${{ github.event.pull_request.base.sha || github.event.before }}
+          base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
       - name: Lint
         if: inputs.shell != 'pwsh'
@@ -401,7 +401,7 @@ jobs:
           job-id: test
           command: ${{ inputs.test-command }}
           working-directory: ${{ inputs.working-directory }}
-          base-sha: ${{ github.event.pull_request.base.sha || github.event.before }}
+          base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
       - name: Unit tests
         if: inputs.shell != 'pwsh'
@@ -480,7 +480,7 @@ jobs:
           job-id: build
           command: ${{ inputs.build-command }}
           working-directory: ${{ inputs.working-directory }}
-          base-sha: ${{ github.event.pull_request.base.sha || github.event.before }}
+          base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
       - name: Build
         if: inputs.shell != 'pwsh'
@@ -500,7 +500,7 @@ jobs:
           mode: ${{ inputs.static-check }}
           stage: build
           working-directory: ${{ inputs.working-directory }}
-          base-sha: ${{ github.event.pull_request.base.sha || github.event.before }}
+          base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           github-token: ${{ github.token }}
       - name: Job summary
         if: always()
@@ -557,7 +557,7 @@ jobs:
           job-id: test
           command: ${{ inputs.test-command }}
           working-directory: ${{ inputs.working-directory }}
-          base-sha: ${{ github.event.pull_request.base.sha || github.event.before }}
+          base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
       - name: Unit tests
         if: inputs.shell != 'pwsh'
