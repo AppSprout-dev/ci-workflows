@@ -32,6 +32,8 @@ function decide({ eventName, codeChanged, docsChanged, otherChanged, labels }) {
   if (eventName === "push" || eventName === "workflow_dispatch" || eventName === "schedule") {
     return { runHeavy: true, docsOnly: false, reason: eventName };
   }
+  // merge_group uses the same docs-only path decision as pull_request.
+  // paths-filter supplies the merge-group base and head when those inputs are empty.
   if ((labels || []).includes("force-full-ci")) {
     return { runHeavy: true, docsOnly: false, reason: "force-full-ci" };
   }

@@ -48,6 +48,16 @@ uses: AppSprout-dev/ci-workflows/.github/workflows/fast-gate.yml@0123456789abcde
 
 The required check name is usually `ci / ci-gate` or `fast-gate / ci-gate`, depending on the caller job id. Point branch protection at that check.
 
+## How merges work in this repository
+
+Pull requests land on `main` only after this repository's CI is green. The workflow file is [`.github/workflows/ci.yml`](.github/workflows/ci.yml). It runs on `push` to `main`, on `pull_request`, and on `merge_group`.
+
+Every CI job still reports its own result. The stable aggregate check is the job named `ci-gate`. That job runs even when an earlier job failed, and it passes only when every listed CI job succeeded. Use `ci-gate` as the one required status check.
+
+A merge queue, once enabled by the maintainer, tests the queued combination on a temporary merge-group commit before anything lands on `main`. The `merge_group` trigger is what makes `ci-gate` report for that commit. After a push to `main`, the same workflow writes a short merge record to the `ci-gate` job summary: the commit, the associated pull requests, and whether this CI run found that `main` broke.
+
+Callers that require `ci-gate` and later enable a merge queue must add `merge_group` to their own caller workflow. Reusable workflows inherit that event from the caller.
+
 ## When to call fast-gate, and when to keep an existing workflow
 
 Call `fast-gate.yml` when the repository can accept that workflow's job graph: `changes`, `docs`, `lint`, `test`, `build`, `ci-gate`, and `ci-summary`. That is the right default for a single lint/test/build caller.

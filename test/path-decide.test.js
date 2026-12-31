@@ -45,6 +45,18 @@ describe("path-decide", () => {
     assert.equal(result.docsOnly, false);
   });
 
+  it("honors docs-only on a merge_group the same way as a pull request", () => {
+    const result = decide({
+      eventName: "merge_group",
+      codeChanged: false,
+      docsChanged: true,
+      otherChanged: false,
+      labels: [],
+    });
+    assert.equal(result.runHeavy, false);
+    assert.equal(result.docsOnly, true);
+  });
+
   it("honors docs-only when every changed file matches docs-paths", () => {
     const result = decide({
       eventName: "pull_request",

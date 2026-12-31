@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
 
 permissions:
   contents: read
@@ -578,4 +579,45 @@ jobs:
           Set-Content -LiteralPath (Join-Path $dir '.ci/static-check.json') -Value '{"version":1,"languages":{"python":{"typecheck":null,"lint":{"tool":"ruff","args":["check"]}}},"scope":"all"}'
           node actions/static-check/dist/cli.js --working-directory $dir --scope all
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  ci-gate:
+    name: ci-gate
+    if: always()
+    needs:
+      - lint
+      - runner-env-linux
+      - runner-env-windows
+      - runner-env-windows-powershell
+      - runner-env-windows-keep-dotnet
+      - gate-and-guard
+      - fast-gate-self-test
+      - mixed-self-test-ran-heavy
+      - static-check-pass-self-test
+      - static-check-pass-ran-heavy
+      - build-before-test-self-test
+      - build-before-test-ran
+      - history-self-test
+      - history-self-test-ran
+      - existing-baseline-self-test
+      - static-check-fail-self-test
+      - static-check-docs-only-skip
+      - docs-only-self-test
+      - static-check-linux
+      - static-check-windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Require every CI job to succeed
+        env:
+          INPUT_NEEDS-JSON: ${{ toJSON(needs) }}
+          INPUT_REQUIRED-JOBS: lint,runner-env-linux,runner-env-windows,runner-env-windows-powershell,runner-env-windows-keep-dotnet,gate-and-guard,fast-gate-self-test,mixed-self-test-ran-heavy,static-check-pass-self-test,static-check-pass-ran-heavy,build-before-test-self-test,build-before-test-ran,history-self-test,history-self-test-ran,existing-baseline-self-test,static-check-fail-self-test,static-check-docs-only-skip,docs-only-self-test,static-check-linux,static-check-windows
+          INPUT_FAIL-CLOSED: "true"
+          INPUT_REQUIRE-ALL-NEEDS: "true"
+        run: node actions/ci-gate/src/index.js
+      - name: Record whether main broke after merge
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          INPUT_NEEDS-JSON: ${{ toJSON(needs) }}
+        run: node tools/record-main-merge.js
 
