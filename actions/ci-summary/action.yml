@@ -27,6 +27,26 @@ inputs:
     description: Optional static-check.json used to fill schema 1.1.0 finding locations.
     required: false
     default: ""
+  work-count-dir:
+    description: Directory of downloaded work-count artifacts. Used when zero-work-guard is not off.
+    required: false
+    default: ""
+  zero-work-guard:
+    description: off, report, or enforce. Default off omits work fields.
+    required: false
+    default: "off"
+  zero-work-jobs:
+    description: Job ids that must report work. Empty uses uploaded count files.
+    required: false
+    default: ""
+  test-command:
+    description: Fast-gate test command. Empty means the test job is not guarded.
+    required: false
+    default: ""
+  zero-work-allow-file:
+    description: Committed opt-out file. Default .ci/zero-work-allow.json.
+    required: false
+    default: ".ci/zero-work-allow.json"
   jobs-json:
     description: >
       Optional jobs API payload for tests. When empty, the action fetches

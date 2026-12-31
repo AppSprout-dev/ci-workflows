@@ -655,6 +655,81 @@ jobs:
             throw 'stale JUnit file was not removed'
           }
 
+  zero-work-enforce-self-test:
+    name: zero-work-enforce-self-test
+    continue-on-error: true
+    uses: ./.github/workflows/fast-gate.yml
+    with:
+      runs-on: '["ubuntu-latest"]'
+      lint-command: python3 -c "print('lint')"
+      test-command: python3 run_tests.py
+      docs-command: test -f README.md
+      working-directory: fixtures/zero-tests
+      zero-work-guard: enforce
+      timeout-minutes: 15
+
+  zero-work-report-self-test:
+    name: zero-work-report-self-test
+    needs: zero-work-enforce-self-test
+    if: always()
+    uses: ./.github/workflows/fast-gate.yml
+    with:
+      runs-on: '["ubuntu-latest"]'
+      lint-command: python3 -c "print('lint')"
+      test-command: python3 run_tests.py
+      docs-command: test -f README.md
+      working-directory: fixtures/zero-tests
+      zero-work-guard: report
+      timeout-minutes: 15
+
+  zero-work-off-self-test:
+    name: zero-work-off-self-test
+    needs: zero-work-report-self-test
+    if: always()
+    uses: ./.github/workflows/fast-gate.yml
+    with:
+      runs-on: '["ubuntu-latest"]'
+      lint-command: python3 -c "print('lint')"
+      test-command: python3 run_tests.py
+      docs-command: test -f README.md
+      working-directory: fixtures/zero-tests
+      timeout-minutes: 15
+
+  zero-work-allow-self-test:
+    name: zero-work-allow-self-test
+    needs: zero-work-off-self-test
+    if: always()
+    uses: ./.github/workflows/fast-gate.yml
+    with:
+      runs-on: '["ubuntu-latest"]'
+      lint-command: python3 -c "print('lint')"
+      test-command: python3 run_tests.py
+      docs-command: test -f README.md
+      working-directory: fixtures/zero-tests-allow
+      zero-work-guard: enforce
+      timeout-minutes: 15
+
+  zero-work-self-test-results:
+    name: zero-work-self-test-results
+    needs:
+      - zero-work-enforce-self-test
+      - zero-work-report-self-test
+      - zero-work-off-self-test
+      - zero-work-allow-self-test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Enforce fails, report and off stay green, allowlist passes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node test/assert-zero-work-self-test.js enforce
+          node test/assert-zero-work-self-test.js report
+          node test/assert-zero-work-self-test.js off
+          node test/assert-zero-work-self-test.js allow
+
   ci-gate:
     name: ci-gate
     if: always()
@@ -695,4 +770,5 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           INPUT_NEEDS-JSON: ${{ toJSON(needs) }}
         run: node tools/record-main-merge.js
+
 

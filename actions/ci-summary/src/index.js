@@ -7,13 +7,16 @@ const { walkFiles, writeJson } = require("../../../lib/io");
 const { clipExcerpt, clipLine } = require("../../../lib/redact");
 const { parseJunit, suiteName, stripBom } = require("../../../lib/junit");
 const { errorMessage } = require("../../../lib/errors");
+const { loadWorkCounts } = require("../../../lib/counts");
+const { parseZeroWorkGuard } = require("../../../lib/validate");
+const { evaluateZeroWork, loadAllowFile, parseZeroWorkJobs, utcToday } = require("../../../lib/zero-work");
 
 /**
  * @typedef {{ test_id: string | null, message: string, expected: string | null, actual: string | null, log_excerpt: string[] }} JunitFailure
  * @typedef {{ name?: string, conclusion?: string, steps?: { name?: string, conclusion?: string }[] }} ApiJob
  */
 
-const SCHEMA_VERSION = "1.1.0";
+const SCHEMA_VERSION = "1.2.0";
 
 /**
  * @param {Record<string, JunitFailure[]>} grouped
@@ -170,9 +173,9 @@ async function fetchRunJobs({ token, repo, runId, apiUrl, fetchImpl }) {
 }
 
 /**
- * @param {{ needs: Record<string, { result?: string, outputs?: Record<string, unknown> }>, junitDir: string, logDir: string, env: NodeJS.ProcessEnv, apiJobs?: ApiJob[], staticCheck?: Record<string, unknown> | null }} input
+ * @param {{ needs: Record<string, { result?: string, outputs?: Record<string, unknown> }>, junitDir: string, logDir: string, env: NodeJS.ProcessEnv, apiJobs?: ApiJob[], staticCheck?: Record<string, unknown> | null, workCounts?: Record<string, import("../../../lib/counts").WorkCount>, zeroWorkGuard?: string, zeroWorkJobs?: string, allowJobs?: { job: string, reason: string, expires: string | null }[], testCommand?: string }} input
  */
-function buildSummary({ needs, junitDir, logDir, env, apiJobs, staticCheck }) {
+function buildSummary({ needs, junitDir, logDir, env, apiJobs, staticCheck, workCounts, zeroWorkGuard, zeroWorkJobs, allowJobs, testCommand }) {
   const jobs = [];
   const failedJobs = [];
   const junit = collectJunit(junitDir);
@@ -180,7 +183,7 @@ function buildSummary({ needs, junitDir, logDir, env, apiJobs, staticCheck }) {
   for (const [name, payload] of Object.entries(needs || {})) {
     const result = payload && payload.result ? String(payload.result) : "";
     const outputs = (payload && payload.outputs) || {};
-    /** @type {{ job: string, result: string, outcome?: string, reused_from_run?: string }} */
+    /** @type {{ job: string, result: string, outcome?: string, reused_from_run?: string, work?: Record<string, unknown> }} */
     const jobRow = { job: name, result };
     if (outputs.outcome === "ran" || outputs.outcome === "reused") {
       jobRow.outcome = String(outputs.outcome);
@@ -252,7 +255,57 @@ function buildSummary({ needs, junitDir, logDir, env, apiJobs, staticCheck }) {
     }
   }
 
-  /** @type {{ schema_version: string, repo: string, sha: string, run_id: string, run_attempt: number, workflow: string, conclusion: string, jobs: { job: string, result: string, outcome?: string, reused_from_run?: string }[], failed_jobs: { job: string, step: string | null, test_id: string | null, message: string, expected: string | null, actual: string | null, log_excerpt: string[], file?: string | null, line?: number | null, column?: number | null, rule?: string | null, tool?: string | null, severity?: string | null }[], static_check?: Record<string, unknown> }} */
+  const guardMode = parseZeroWorkGuard(zeroWorkGuard);
+  /** @type {ReturnType<typeof evaluateZeroWork> | null} */
+  let zeroWork = null;
+  if (guardMode !== "off") {
+    zeroWork = evaluateZeroWork({
+      needs,
+      commands: { test: testCommand || "" },
+      mode: guardMode,
+      guardedJobs: parseZeroWorkJobs(zeroWorkJobs),
+      workCounts: workCounts || {},
+      allowJobs: allowJobs || [],
+      today: utcToday(),
+      skipEmptyTestCommand: true,
+    });
+    for (const jobRow of jobs) {
+      const record = zeroWork.records[jobRow.job];
+      if (record) {
+        jobRow.work = {
+          kind: record.kind,
+          source: record.source,
+          executed: record.executed,
+          skipped: record.skipped,
+          files_checked: record.files_checked,
+          status: record.status,
+          guard: record.guard,
+          verdict: record.verdict,
+        };
+      }
+    }
+    if (guardMode === "enforce") {
+      for (const job of zeroWork.failedJobs) {
+        const record = zeroWork.records[job];
+        failedJobs.push({
+          job,
+          step: null,
+          test_id: null,
+          message: record && record.reason ? `zero-work: ${job} ${record.reason}` : `zero-work: ${job} did no counted work`,
+          expected: "executed > 0",
+          actual: record && record.executed != null ? String(record.executed) : record ? record.status : "missing",
+          log_excerpt: [],
+          rule: "zero-work",
+        });
+      }
+    }
+  }
+
+  if (guardMode === "enforce" && zeroWork && zeroWork.failed) {
+    conclusion = "failure";
+  }
+
+  /** @type {{ schema_version: string, repo: string, sha: string, run_id: string, run_attempt: number, workflow: string, conclusion: string, jobs: { job: string, result: string, outcome?: string, reused_from_run?: string, work?: Record<string, unknown> }[], failed_jobs: { job: string, step: string | null, test_id: string | null, message: string, expected: string | null, actual: string | null, log_excerpt: string[], file?: string | null, line?: number | null, column?: number | null, rule?: string | null, tool?: string | null, severity?: string | null }[], static_check?: Record<string, unknown>, zero_work_guard?: { mode: string, guarded_jobs: string[], failed_jobs: string[] } }} */
   const summary = {
     schema_version: SCHEMA_VERSION,
     repo: env.GITHUB_REPOSITORY || "",
@@ -279,6 +332,13 @@ function buildSummary({ needs, junitDir, logDir, env, apiJobs, staticCheck }) {
         staticCheck && staticCheck.baseline_findings != null ? staticCheck.baseline_findings : undefined,
     };
   }
+  if (zeroWork) {
+    summary.zero_work_guard = {
+      mode: zeroWork.mode,
+      guarded_jobs: zeroWork.guardedJobs,
+      failed_jobs: zeroWork.failedJobs,
+    };
+  }
   return summary;
 }
 
@@ -291,7 +351,7 @@ function validateSummary(summary) {
     return false;
   }
   const doc = /** @type {{ schema_version?: string, jobs?: unknown, failed_jobs?: unknown }} */ (summary);
-  if (doc.schema_version !== "1.0.0" && doc.schema_version !== "1.1.0") {
+  if (doc.schema_version !== "1.0.0" && doc.schema_version !== "1.1.0" && doc.schema_version !== "1.2.0") {
     return false;
   }
   return Array.isArray(doc.jobs) && Array.isArray(doc.failed_jobs);
@@ -329,6 +389,9 @@ async function run() {
   if (staticCheckPath && fs.existsSync(staticCheckPath)) {
     staticCheck = JSON.parse(fs.readFileSync(staticCheckPath, "utf8"));
   }
+  const zeroWorkGuard = parseZeroWorkGuard(core.getInput("zero-work-guard"));
+  const workCountDir = core.getInput("work-count-dir");
+  const allowPath = core.getInput("zero-work-allow-file") || ".ci/zero-work-allow.json";
   const summary = buildSummary({
     needs,
     junitDir,
@@ -336,6 +399,11 @@ async function run() {
     env: process.env,
     apiJobs,
     staticCheck,
+    workCounts: zeroWorkGuard === "off" ? {} : loadWorkCounts(workCountDir),
+    zeroWorkGuard,
+    zeroWorkJobs: core.getInput("zero-work-jobs"),
+    allowJobs: zeroWorkGuard === "off" ? [] : loadAllowFile(allowPath).jobs,
+    testCommand: core.getInput("test-command"),
   });
   writeJson(outputPath, summary);
   core.info(JSON.stringify(summary, null, 2));
