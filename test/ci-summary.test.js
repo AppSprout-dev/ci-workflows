@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { buildSummary, validateSummary } = require("../actions/ci-summary/src/index");
 const { parseJunit } = require("../lib/junit");
+const { makeCount } = require("../lib/counts");
 
 describe("ci-summary", () => {
   it("parses JUnit failures with expected and actual", () => {
@@ -55,11 +56,19 @@ describe("ci-summary", () => {
         GITHUB_WORKFLOW: "fast-gate",
       },
     });
-    assert.equal(summary.schema_version, "1.1.0");
+    assert.equal(summary.schema_version, "1.2.0");
     assert.equal(validateSummary(summary), true);
     assert.equal(
       validateSummary({
         schema_version: "1.0.0",
+        jobs: [],
+        failed_jobs: [],
+      }),
+      true,
+    );
+    assert.equal(
+      validateSummary({
+        schema_version: "1.1.0",
         jobs: [],
         failed_jobs: [],
       }),
@@ -151,7 +160,7 @@ describe("ci-summary", () => {
         ],
       },
     });
-    assert.equal(summary.schema_version, "1.1.0");
+    assert.equal(summary.schema_version, "1.2.0");
     assert.equal(summary.static_check.result, "fail");
     assert.equal(summary.failed_jobs[1].file, "app.py");
     assert.equal(summary.failed_jobs[1].test_id, null);
@@ -162,5 +171,81 @@ describe("ci-summary", () => {
       env: {},
     });
     assert.equal(off.static_check, undefined);
+  });
+
+  it("records optional work fields and a zero-work failed_jobs rule", () => {
+    const summary = buildSummary({
+      needs: {
+        changes: { result: "success", outputs: { run_heavy: "true", docs_only: "false" } },
+        test: { result: "success" },
+        "ci-gate": { result: "failure" },
+      },
+      junitDir: path.join(os.tmpdir(), "missing-junit"),
+      logDir: path.join(os.tmpdir(), "missing-logs"),
+      env: {
+        GITHUB_REPOSITORY: "example/app",
+        GITHUB_SHA: "abc",
+        GITHUB_RUN_ID: "1",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_WORKFLOW: "fast-gate",
+      },
+      workCounts: {
+        test: makeCount("test", {
+          source: "junit",
+          executed: 0,
+          skipped: 0,
+          failed: 0,
+          status: "counted",
+        }),
+      },
+      zeroWorkGuard: "enforce",
+      zeroWorkJobs: "test",
+      testCommand: "pytest",
+    });
+    assert.equal(summary.schema_version, "1.2.0");
+    assert.equal(summary.jobs.find((job) => job.job === "test").work.verdict, "zero-work");
+    assert.equal(summary.zero_work_guard.mode, "enforce");
+    assert.equal(summary.failed_jobs.some((item) => item.rule === "zero-work"), true);
+    assert.equal(summary.conclusion, "failure");
+  });
+
+  it("records an allowlisted job as opted-out", () => {
+    const summary = buildSummary({
+      needs: {
+        changes: { result: "success", outputs: { run_heavy: "true", docs_only: "false" } },
+        test: { result: "success" },
+        "ci-gate": { result: "success" },
+      },
+      junitDir: path.join(os.tmpdir(), "missing-junit"),
+      logDir: path.join(os.tmpdir(), "missing-logs"),
+      env: {},
+      workCounts: {
+        test: makeCount("test", { source: "junit", executed: 0, skipped: 0, failed: 0, status: "counted" }),
+      },
+      zeroWorkGuard: "enforce",
+      zeroWorkJobs: "test",
+      testCommand: "pytest",
+      allowJobs: [{ job: "test", reason: "custom runner", expires: null }],
+    });
+    assert.equal(summary.jobs.find((job) => job.job === "test").work.verdict, "opted-out");
+    assert.equal(summary.conclusion, "success");
+  });
+
+  it("fails the summary under enforce when zero-work-jobs is unspecified", () => {
+    const summary = buildSummary({
+      needs: {
+        changes: { result: "success", outputs: { run_heavy: "true", docs_only: "false" } },
+        test: { result: "success" },
+        "ci-gate": { result: "success" },
+      },
+      junitDir: path.join(os.tmpdir(), "missing-junit"),
+      logDir: path.join(os.tmpdir(), "missing-logs"),
+      env: {},
+      workCounts: {},
+      zeroWorkGuard: "enforce",
+      testCommand: "pytest",
+    });
+    assert.equal(summary.conclusion, "failure");
+    assert.equal(summary.failed_jobs.some((item) => item.rule === "zero-work"), true);
   });
 });

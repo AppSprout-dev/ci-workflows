@@ -1,0 +1,18 @@
+name: planted-failures-nightly
+
+on:
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  planted-failures:
+    uses: ./.github/workflows/planted-failures.yml
+    with:
+      catalog: plants/catalog.json
+      runs-on: '["ubuntu-latest"]'
+      timeout-minutes: 60

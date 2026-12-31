@@ -6,7 +6,7 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schema_version` | string | Schema version. Current value: `1.1.0`. Readers still accept `1.0.0`. |
+| `schema_version` | string | Schema version. Current value: `1.2.0`. Readers still accept `1.0.0` and `1.1.0`. |
 | `repo` | string | `owner/name` of the caller repository. |
 | `sha` | string | Commit SHA of the run. |
 | `run_id` | string | GitHub Actions run id. |
@@ -16,6 +16,7 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 | `jobs` | array | Every summarized job and its GitHub result. |
 | `failed_jobs` | array | One entry per failed job, or per failed JUnit test when XML is present. |
 | `static_check` | object | Optional. Present only when fast-gate static-check ran or was skipped as docs-only. |
+| `zero_work_guard` | object | Optional. Present only when `zero-work-guard` is `report` or `enforce`. |
 
 ### `jobs[]`
 
@@ -25,6 +26,7 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 | `result` | string | `success`, `failure`, `skipped`, or `cancelled`. |
 | `outcome` | string | Optional. `ran` or `reused`. Shadow mode always reports `ran` when it sets the field. |
 | `reused_from_run` | string | Optional. Source run id when `outcome` is `reused`. |
+| `work` | object | Optional. Count and guard verdict when the zero-work guard is on. |
 
 ### `failed_jobs[]`
 
@@ -40,9 +42,30 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 | `file` | string | Optional. Source path for a static-check finding. |
 | `line` | integer | Optional. 1-based line for a static-check finding. |
 | `column` | integer | Optional. 1-based column for a static-check finding. |
-| `rule` | string | Optional. Rule id for a static-check finding. |
+| `rule` | string | Optional. Rule id for a static-check finding, or `zero-work` when the guard caused the failure. |
 | `tool` | string | Optional. Tool that produced a static-check finding. |
 | `severity` | string | Optional. Severity for a static-check finding. |
+
+### `jobs[].work`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `kind` | string | `tests` or `files`. |
+| `source` | string | `junit`, `trx`, `runner-output`, `caller-file`, or `none`. |
+| `executed` | integer or null | Tests that ran. Skipped tests are not executed. |
+| `skipped` | integer or null | Skipped tests. |
+| `files_checked` | integer or null | Files checked when `kind` is `files`. |
+| `status` | string | `counted`, `no-report`, or `error`. |
+| `guard` | string | `off`, `report`, or `enforce`. |
+| `verdict` | string | `ok`, `zero-work`, `no-report`, `opted-out`, `not-applicable`, or `would-fail`. |
+
+### `zero_work_guard`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `mode` | string | `report` or `enforce`. |
+| `guarded_jobs` | array of strings | Job ids the guard checked. |
+| `failed_jobs` | array of strings | Job ids the guard failed in enforce mode. |
 
 ### `static_check`
 
@@ -60,7 +83,7 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 
 ```json
 {
-  "schema_version": "1.1.0",
+  "schema_version": "1.2.0",
   "repo": "AppSprout-dev/example",
   "sha": "0123456789abcdef0123456789abcdef01234567",
   "run_id": "1234567890",

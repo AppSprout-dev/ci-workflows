@@ -1,0 +1,52 @@
+name: work-count
+description: >
+  Write work-count-<job>.json from JUnit, TRX, runner output, or a caller file.
+  Cleanup mode deletes stale report files before the caller command runs.
+  This action never changes the test command's exit code; ci-gate decides.
+author: AppSprout-dev
+inputs:
+  job:
+    description: Job id written into the count file and artifact name.
+    required: true
+  mode:
+    description: count writes the count file. clean deletes stale reports.
+    required: false
+    default: count
+  kind:
+    description: tests or files. Default tests.
+    required: false
+    default: tests
+  junit-path:
+    description: Path to JUnit XML. Empty uses CI_JUNIT_PATH.
+    required: false
+    default: ""
+  trx-path:
+    description: Path to a TRX report.
+    required: false
+    default: ""
+  runner-output-path:
+    description: Path to captured runner output.
+    required: false
+    default: ""
+  runner-kind:
+    description: cargo, pytest, or empty to try cargo then pytest.
+    required: false
+    default: ""
+  caller-path:
+    description: Path the caller may write a JSON executed count to. Empty uses CI_WORK_COUNT_PATH.
+    required: false
+    default: ""
+  output-path:
+    description: Path of work-count-<job>.json. Empty writes work-count-<job>.json in the working directory.
+    required: false
+    default: ""
+outputs:
+  status:
+    description: counted, no-report, or error.
+  executed:
+    description: Executed test count when status is counted.
+  count-path:
+    description: Path of the written count file.
+runs:
+  using: node24
+  main: dist/index.js

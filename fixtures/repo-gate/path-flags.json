@@ -1,0 +1,6 @@
+{
+  "eventName": "pull_request",
+  "codeChanged": "false",
+  "docsChanged": "true",
+  "otherChanged": "false"
+}

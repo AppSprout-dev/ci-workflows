@@ -16,6 +16,7 @@ const {
   parseNonNegativeInt,
   parsePositiveInt,
   parseStaticCheck,
+  parseZeroWorkGuard,
 } = __nccwpck_require__(844);
 const { errorMessage } = __nccwpck_require__(357);
 
@@ -67,6 +68,9 @@ async function run() {
   }
   if (core.getInput("static-check") || flag("check-static-check")) {
     checked.push(`static-check=${parseStaticCheck(core.getInput("static-check"))}`);
+  }
+  if (core.getInput("zero-work-guard") || flag("check-zero-work-guard")) {
+    checked.push(`zero-work-guard=${parseZeroWorkGuard(core.getInput("zero-work-guard"))}`);
   }
 
   core.info(`validate-inputs: ok (${checked.join("; ") || "nothing to check"})`);
@@ -437,6 +441,10 @@ function validateProvided(inputs) {
     const raw = src["static-check"] != null ? src["static-check"] : src.staticCheck;
     checked.staticCheck = parseStaticCheck(raw);
   }
+  if (Object.prototype.hasOwnProperty.call(src, "zero-work-guard") || Object.prototype.hasOwnProperty.call(src, "zeroWorkGuard")) {
+    const raw = src["zero-work-guard"] != null ? src["zero-work-guard"] : src.zeroWorkGuard;
+    checked.zeroWorkGuard = parseZeroWorkGuard(raw);
+  }
   return checked;
 }
 
@@ -448,6 +456,18 @@ function parseStaticCheck(raw) {
   const text = textOf(raw).trim() || "off";
   if (text !== "off" && text !== "enforce" && text !== "report") {
     throw new Error(`static-check must be off, enforce, or report; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseZeroWorkGuard(raw) {
+  const text = textOf(raw).trim() || "off";
+  if (text !== "off" && text !== "enforce" && text !== "report") {
+    throw new Error(`zero-work-guard must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -465,6 +485,7 @@ module.exports = {
   parseNonNegativeInt,
   parsePositiveInt,
   parseStaticCheck,
+  parseZeroWorkGuard,
   validateProvided,
 };
 

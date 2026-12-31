@@ -2,7 +2,14 @@
 
 const core = require("../../../lib/action");
 const { errorMessage } = require("../../../lib/errors");
-const { parseBoolean } = require("../../../lib/validate");
+const { parseBoolean, parseZeroWorkGuard } = require("../../../lib/validate");
+const { loadWorkCounts } = require("../../../lib/counts");
+const {
+  evaluateZeroWork,
+  loadAllowFile,
+  parseZeroWorkJobs,
+  utcToday,
+} = require("../../../lib/zero-work");
 
 /**
  * @typedef {{ result?: string, outputs?: Record<string, unknown> }} NeedJob
@@ -73,7 +80,7 @@ function parseRequiredJobs(raw) {
 }
 
 /**
- * @param {{ commands?: Commands, lint?: string, test?: string, build?: string, buildBeforeTest?: unknown, requiredJobs?: unknown, failClosed?: unknown, requireAllNeeds?: unknown } | null | undefined} options
+ * @param {{ commands?: Commands, lint?: string, test?: string, build?: string, buildBeforeTest?: unknown, requiredJobs?: unknown, failClosed?: unknown, requireAllNeeds?: unknown, zeroWorkGuard?: unknown, zeroWorkJobs?: unknown, workCounts?: Record<string, unknown>, allowJobs?: unknown, today?: string } | null | undefined} options
  */
 function normalizeOptions(options) {
   if (!options) {
@@ -82,6 +89,11 @@ function normalizeOptions(options) {
       requiredJobs: [],
       failClosed: false,
       requireAllNeeds: false,
+      zeroWorkGuard: "off",
+      zeroWorkJobs: [],
+      workCounts: {},
+      allowJobs: [],
+      today: utcToday(),
     };
   }
   const source = options.commands || {
@@ -103,6 +115,13 @@ function normalizeOptions(options) {
       : parseRequiredJobs(options.requiredJobs),
     failClosed: truthy(options.failClosed, "fail-closed"),
     requireAllNeeds: truthy(options.requireAllNeeds, "require-all-needs"),
+    zeroWorkGuard: parseZeroWorkGuard(options.zeroWorkGuard),
+    zeroWorkJobs: Array.isArray(options.zeroWorkJobs)
+      ? options.zeroWorkJobs.map((item) => String(item).trim()).filter(Boolean)
+      : parseZeroWorkJobs(options.zeroWorkJobs),
+    workCounts: options.workCounts && typeof options.workCounts === "object" ? options.workCounts : {},
+    allowJobs: Array.isArray(options.allowJobs) ? options.allowJobs : [],
+    today: utcToday(options.today),
   };
 }
 
@@ -284,20 +303,41 @@ function evaluate(needs, options) {
   const normalized = normalizeOptions(
     options && typeof options === "object" ? /** @type {Parameters<typeof normalizeOptions>[0]} */ (options) : null,
   );
+  /** @type {{ ok: boolean, rows: GateRow[], runHeavy: string, docsOnly: string, mode: string, zeroWork?: ReturnType<typeof evaluateZeroWork> }} */
+  let result;
   if (normalized.failClosed || normalized.requiredJobs.length) {
     const required = normalized.requiredJobs.length
       ? normalized.requiredJobs
       : Object.keys(needs || {});
-    return evaluateFailClosed(needs, required, normalized.requireAllNeeds);
+    result = evaluateFailClosed(needs, required, normalized.requireAllNeeds);
+  } else if (normalized.requireAllNeeds) {
+    result = evaluateFailClosed(needs, Object.keys(needs || {}), true);
+  } else {
+    result = evaluateFastGate(needs, normalized.commands);
   }
-  if (normalized.requireAllNeeds) {
-    return evaluateFailClosed(needs, Object.keys(needs || {}), true);
+  if (normalized.zeroWorkGuard === "off") {
+    return result;
   }
-  return evaluateFastGate(needs, normalized.commands);
+  const zeroWork = evaluateZeroWork({
+    needs,
+    commands: normalized.commands,
+    mode: normalized.zeroWorkGuard,
+    guardedJobs: normalized.zeroWorkJobs,
+    workCounts: /** @type {Record<string, import("../../../lib/counts").WorkCount>} */ (normalized.workCounts),
+    allowJobs: /** @type {{ job: string, reason: string, expires: string | null }[]} */ (normalized.allowJobs),
+    today: normalized.today,
+    skipEmptyTestCommand: result.mode === "fast-gate",
+  });
+  result.rows = result.rows.concat(zeroWork.rows);
+  result.zeroWork = zeroWork;
+  if (zeroWork.failed) {
+    result.ok = false;
+  }
+  return result;
 }
 
 /**
- * @param {{ rows: GateRow[], mode: string, runHeavy: string, docsOnly: string, ok: boolean }} result
+ * @param {{ rows: GateRow[], mode: string, runHeavy: string, docsOnly: string, ok: boolean, zeroWork?: { mode: string, guardedJobs: string[], records: Record<string, { verdict: string, status: string, executed: number | null, reason?: string }> } }} result
  * @returns {string}
  */
 function render(result) {
@@ -312,6 +352,19 @@ function render(result) {
     lines.push(
       `changes outputs: run_heavy=${result.runHeavy || "(missing)"} docs_only=${result.docsOnly || "(missing)"}`,
     );
+  }
+  if (result.zeroWork && result.zeroWork.mode !== "off") {
+    lines.push(`zero-work-guard: ${result.zeroWork.mode}`);
+    for (const job of result.zeroWork.guardedJobs) {
+      const record = result.zeroWork.records[job];
+      if (record) {
+        lines.push(
+          `zero-work ${job}: verdict=${record.verdict} status=${record.status} executed=${
+            record.executed == null ? "null" : record.executed
+          }${record.reason ? ` (${record.reason})` : ""}`,
+        );
+      }
+    }
   }
   lines.push(result.ok ? "ci-gate: PASS" : "ci-gate: FAIL");
   if (!result.ok) {
@@ -333,6 +386,10 @@ async function run() {
   } catch (err) {
     throw new Error(`needs-json is not valid JSON: ${errorMessage(err)}`);
   }
+  const zeroWorkGuard = parseZeroWorkGuard(core.getInput("zero-work-guard"));
+  const workCountDir = core.getInput("work-count-dir");
+  const allowPath = core.getInput("zero-work-allow-file") || ".ci/zero-work-allow.json";
+  const allow = zeroWorkGuard === "off" ? { jobs: [] } : loadAllowFile(allowPath);
   const result = evaluate(needs, {
     commands: {
       lint: core.getInput("lint-command"),
@@ -343,6 +400,10 @@ async function run() {
     requiredJobs: core.getInput("required-jobs"),
     failClosed: core.getInput("fail-closed"),
     requireAllNeeds: core.getInput("require-all-needs"),
+    zeroWorkGuard,
+    zeroWorkJobs: core.getInput("zero-work-jobs"),
+    workCounts: zeroWorkGuard === "off" ? {} : loadWorkCounts(workCountDir),
+    allowJobs: allow.jobs,
   });
   const text = render(result);
   core.info(text);

@@ -9,6 +9,7 @@ const {
   parseNonNegativeInt,
   parsePositiveInt,
   parseStaticCheck,
+  parseZeroWorkGuard,
 } = require("../../../lib/validate");
 const { errorMessage } = require("../../../lib/errors");
 
@@ -60,6 +61,9 @@ async function run() {
   }
   if (core.getInput("static-check") || flag("check-static-check")) {
     checked.push(`static-check=${parseStaticCheck(core.getInput("static-check"))}`);
+  }
+  if (core.getInput("zero-work-guard") || flag("check-zero-work-guard")) {
+    checked.push(`zero-work-guard=${parseZeroWorkGuard(core.getInput("zero-work-guard"))}`);
   }
 
   core.info(`validate-inputs: ok (${checked.join("; ") || "nothing to check"})`);

@@ -48,6 +48,25 @@ inputs:
       job in needs. Default false keeps the documented partial-list behavior.
     required: false
     default: "false"
+  zero-work-guard:
+    description: off, report, or enforce. Default off keeps v0.2.0 results.
+    required: false
+    default: "off"
+  zero-work-jobs:
+    description: >
+      Job ids that must report work. Under enforce, an empty or unspecified
+      list fails. Report mode records a warning and does not infer jobs from
+      uploaded count files.
+    required: false
+    default: ""
+  work-count-dir:
+    description: Directory of downloaded work-count-<job>.json artifacts.
+    required: false
+    default: ""
+  zero-work-allow-file:
+    description: Committed opt-out file. Default .ci/zero-work-allow.json.
+    required: false
+    default: ".ci/zero-work-allow.json"
 runs:
   using: node24
   main: dist/index.js

@@ -1,0 +1,76 @@
+name: planted-failures
+
+on:
+  workflow_call:
+    inputs:
+      catalog:
+        description: Path to the plant catalog in the caller repository.
+        required: false
+        type: string
+        default: .ci/plants/catalog.json
+      runs-on:
+        description: JSON array of runner labels. Empty uses the visibility default.
+        required: false
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Required job timeout so a hung plant cannot hold a runner.
+        required: true
+        type: number
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  planted-failures:
+    name: planted-failures
+    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+      - name: Validate runner labels
+        uses: ./.ci-workflows/actions/validate-inputs
+        with:
+          check-runs-on: "true"
+          runs-on: ${{ inputs.runs-on }}
+      - name: Run planted failures
+        shell: bash
+        env:
+          CATALOG: ${{ inputs.catalog }}
+        run: node .ci-workflows/tools/planted-failures.js --repo . --catalog "$CATALOG" --output planted-failures.json --summary planted-failures-summary.md
+      - name: Write step summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f planted-failures-summary.md ]; then
+            cat planted-failures-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload planted-failures.json
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: planted-failures
+          path: planted-failures.json
+          if-no-files-found: error
+      - name: Write ci-summary.json
+        if: always()
+        uses: ./.ci-workflows/actions/ci-summary
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          output-path: ci-summary.json
+      - name: Upload ci-summary.json
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-summary
+          path: ci-summary.json
+          if-no-files-found: warn

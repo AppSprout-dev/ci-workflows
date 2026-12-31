@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="tiny" tests="5" failures="0" errors="0" skipped="1">
+  <testcase classname="tiny" name="a"/>
+  <testcase classname="tiny" name="b"/>
+  <testcase classname="tiny" name="c"/>
+  <testcase classname="tiny" name="d"/>
+  <testcase classname="tiny" name="e"><skipped/></testcase>
+</testsuite>

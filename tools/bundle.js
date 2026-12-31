@@ -19,6 +19,7 @@ const ACTIONS = [
   "validate-inputs",
   "static-check",
   "shadow-reuse",
+  "work-count",
 ];
 
 /**

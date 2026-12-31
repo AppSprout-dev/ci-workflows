@@ -1,0 +1,8 @@
+{
+  "jobs": [
+    {
+      "job": "test",
+      "reason": "fixture documents a counted opt-out"
+    }
+  ]
+}

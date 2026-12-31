@@ -264,6 +264,26 @@ jobs:
             exit 1
           fi
           echo "ci-gate fail-closed correctly rejected a skipped required job"
+      - name: ci-gate zero-work enforce fails a zero-test success
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"success"},"build":{"result":"success"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: "build"
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test
+          INPUT_WORK-COUNT-DIR: /tmp/work-count-artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/work-count-artifacts/work-count-test
+          printf '%s\n' '{"format_version":1,"job":"test","kind":"tests","source":"junit","executed":0,"skipped":0,"failed":0,"files_checked":null,"status":"counted"}' \
+            > /tmp/work-count-artifacts/work-count-test/work-count-test.json
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted a zero-test job under enforce" >&2
+            exit 1
+          fi
+          echo "ci-gate correctly failed a zero-test job under enforce"
       - name: ci-gate fail-closed fails when a required job is cancelled
         env:
           INPUT_NEEDS-JSON: >-
@@ -493,6 +513,19 @@ jobs:
           INPUT_TEST-COMMAND: "test"
           INPUT_BUILD-COMMAND: "build"
         run: node actions/ci-gate/src/index.js
+      - name: Docs-only is not applicable under the zero-work guard
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"false","docs_only":"true"}},"docs":{"result":"success"},"lint":{"result":"skipped"},"test":{"result":"skipped"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: "build"
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test
+        run: |
+          set -euo pipefail
+          node actions/ci-gate/src/index.js | tee /tmp/docs-only-zero-work.txt
+          grep -F "zero-work: not-applicable (docs-only)" /tmp/docs-only-zero-work.txt
       - name: Prepare a mixed history
         id: mixed_history
         run: bash test/prepare-path-history.sh mixed .path-filter-self-test/mixed >> "$GITHUB_OUTPUT"
@@ -580,6 +613,280 @@ jobs:
           node actions/static-check/dist/cli.js --working-directory $dir --scope all
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  work-count-linux:
+    name: work-count-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies
+        run: npm ci
+      - name: Count files, missing reports, and stale cleanup
+        run: node --test test/work-count.test.js test/counts.test.js
+
+  work-count-windows:
+    name: work-count-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies
+        run: npm ci
+      - name: Count files, missing reports, and stale cleanup
+        run: node --test test/work-count.test.js test/counts.test.js
+      - name: work-count runs when the caller shell is Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $filtered = @()
+          foreach ($part in ($env:PATH -split ';')) {
+            if ([string]::IsNullOrWhiteSpace($part)) { continue }
+            if ($part -match '(?i)[\\/]PowerShell[\\/]7') { continue }
+            if ($part -match '(?i)pwsh') { continue }
+            $filtered += $part
+          }
+          $env:PATH = ($filtered -join ';')
+          if ($PSVersionTable.PSVersion.Major -ne 5) {
+            throw ("expected Windows PowerShell 5.1, got {0}" -f $PSVersionTable.PSVersion)
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'work-count-ps51'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $junit = Join-Path $dir 'junit.xml'
+          Copy-Item -LiteralPath 'test/fixtures/counts/junit-zero.xml' -Destination $junit
+          $out = Join-Path $dir 'work-count-test.json'
+          $env:INPUT_JOB = 'test'
+          $env:INPUT_MODE = 'count'
+          Set-Item -Path 'Env:INPUT_JUNIT-PATH' -Value $junit
+          Set-Item -Path 'Env:INPUT_OUTPUT-PATH' -Value $out
+          node actions/work-count/dist/index.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $count = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+          if ($count.status -ne 'counted' -or [int]$count.executed -ne 0) {
+            throw ("unexpected count: {0}" -f ($count | ConvertTo-Json -Compress))
+          }
+          $env:INPUT_MODE = 'clean'
+          node actions/work-count/dist/index.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath $junit) {
+            throw 'stale JUnit file was not removed'
+          }
+
+  zero-work-enforce-self-test:
+    name: zero-work-enforce-self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Zero-test command still exits 0
+        working-directory: fixtures/zero-tests
+        env:
+          CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
+        run: python3 run_tests.py
+      - name: Count the empty run
+        uses: ./actions/work-count
+        with:
+          job: test
+          junit-path: ${{ runner.temp }}/junit.xml
+          output-path: ${{ runner.temp }}/work-count-test.json
+      - name: Enforce fails ci-gate for zero executed tests
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"success"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: ""
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test
+          INPUT_WORK-COUNT-DIR: work-count-artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p work-count-artifacts/work-count-test
+          cp "${RUNNER_TEMP}/work-count-test.json" work-count-artifacts/work-count-test/work-count-test.json
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted a zero-test job under enforce" >&2
+            exit 1
+          fi
+          echo "enforce correctly failed ci-gate for a zero-test job"
+      - name: A filtered run that selects nothing is the same zero-work failure
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"success"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "pytest -k nothing_matches"
+          INPUT_BUILD-COMMAND: ""
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test
+          INPUT_WORK-COUNT-DIR: work-count-artifacts
+        run: |
+          set -euo pipefail
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted a filtered run that selected nothing" >&2
+            exit 1
+          fi
+          echo "enforce correctly failed ci-gate for a filtered run that selected nothing"
+      - name: A missing count artifact fails under enforce
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"success"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: ""
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test
+          INPUT_WORK-COUNT-DIR: work-count-artifacts-missing
+        run: |
+          set -euo pipefail
+          mkdir -p work-count-artifacts-missing
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted a missing count artifact under enforce" >&2
+            exit 1
+          fi
+          echo "enforce correctly failed ci-gate for a missing count artifact"
+      - name: Unspecified zero-work-jobs fails under enforce even with no count files
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"success"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: ""
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_WORK-COUNT-DIR: work-count-artifacts-missing
+        run: |
+          set -euo pipefail
+          mkdir -p work-count-artifacts-missing
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted enforce with unspecified zero-work-jobs" >&2
+            exit 1
+          fi
+          echo "enforce correctly failed ci-gate when zero-work-jobs was unspecified"
+      - name: build-before-test with zero executed tests fails under enforce
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"skipped"},"test-after-build":{"result":"success"},"build":{"result":"success"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: "build"
+          INPUT_BUILD-BEFORE-TEST: "true"
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test-after-build
+          INPUT_WORK-COUNT-DIR: work-count-artifacts-after-build
+        run: |
+          set -euo pipefail
+          mkdir -p work-count-artifacts-after-build/work-count-test-after-build
+          printf '%s\n' '{"job":"test-after-build","kind":"tests","source":"junit","executed":0,"skipped":0,"failed":0,"status":"counted"}' \
+            > work-count-artifacts-after-build/work-count-test-after-build/work-count-test-after-build.json
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted a zero-test test-after-build job under enforce" >&2
+            exit 1
+          fi
+          echo "enforce correctly failed ci-gate for build-before-test with zero executed tests"
+
+  zero-work-report-self-test:
+    name: zero-work-report-self-test
+    needs:
+      - zero-work-enforce-self-test
+      - history-self-test
+    if: always()
+    uses: ./.github/workflows/fast-gate.yml
+    with:
+      runs-on: '["ubuntu-latest"]'
+      lint-command: python3 -c "print('lint')"
+      test-command: python3 run_tests.py
+      docs-command: test -f README.md
+      working-directory: fixtures/zero-tests
+      zero-work-guard: report
+      timeout-minutes: 15
+
+  zero-work-off-self-test:
+    name: zero-work-off-self-test
+    needs: zero-work-report-self-test
+    if: always()
+    uses: ./.github/workflows/fast-gate.yml
+    with:
+      runs-on: '["ubuntu-latest"]'
+      lint-command: python3 -c "print('lint')"
+      test-command: python3 run_tests.py
+      docs-command: test -f README.md
+      working-directory: fixtures/zero-tests
+      timeout-minutes: 15
+
+  zero-work-allow-self-test:
+    name: zero-work-allow-self-test
+    needs: zero-work-off-self-test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Place the committed allow file at the caller repo root
+        run: |
+          set -euo pipefail
+          mkdir -p .ci
+          cp fixtures/zero-tests-allow/.ci/zero-work-allow.json .ci/zero-work-allow.json
+      - name: Zero-test command still exits 0
+        working-directory: fixtures/zero-tests-allow
+        env:
+          CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
+        run: python3 run_tests.py
+      - name: Count the empty run
+        uses: ./actions/work-count
+        with:
+          job: test
+          junit-path: ${{ runner.temp }}/junit.xml
+          output-path: ${{ runner.temp }}/work-count-test.json
+      - name: Allowlisted zero-test job passes ci-gate and appears in the summary
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"success"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: ""
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test
+          INPUT_WORK-COUNT-DIR: work-count-artifacts
+          INPUT_JUNIT-DIR: junit-artifacts
+          INPUT_OUTPUT-PATH: ci-summary.json
+        run: |
+          set -euo pipefail
+          mkdir -p work-count-artifacts/work-count-test
+          cp "${RUNNER_TEMP}/work-count-test.json" work-count-artifacts/work-count-test/work-count-test.json
+          node actions/ci-gate/src/index.js | tee /tmp/allow-zero-work.txt
+          grep -F "zero-work: opted-out" /tmp/allow-zero-work.txt
+          node actions/ci-summary/src/index.js
+          node -e 'const s=require("./ci-summary.json"); const job=s.jobs.find((j)=>j.job==="test"); if (!job || !job.work || job.work.verdict!=="opted-out") { console.error(JSON.stringify(s,null,2)); process.exit(1);} console.log("allowlisted job recorded as opted-out");'
+
+  zero-work-self-test-results:
+    name: zero-work-self-test-results
+    needs:
+      - zero-work-enforce-self-test
+      - zero-work-report-self-test
+      - zero-work-off-self-test
+      - zero-work-allow-self-test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Enforce fails, report and off stay green, allowlist passes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node test/assert-zero-work-self-test.js enforce
+          node test/assert-zero-work-self-test.js report
+          node test/assert-zero-work-self-test.js off
+          node test/assert-zero-work-self-test.js allow
+
+  planted-failures-broken-gate:
+    name: planted-failures-broken-gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: A gate that ignores failures makes the planted-failures run fail
+        run: node test/assert-planted-failures-self-test.js
+
+  planted-failures-self-test:
+    name: planted-failures-self-test
+    uses: ./.github/workflows/planted-failures.yml
+    with:
+      catalog: plants/catalog.json
+      runs-on: '["ubuntu-latest"]'
+      timeout-minutes: 60
+
   ci-gate:
     name: ci-gate
     if: always()
@@ -604,13 +911,22 @@ jobs:
       - docs-only-self-test
       - static-check-linux
       - static-check-windows
+      - work-count-linux
+      - work-count-windows
+      - zero-work-enforce-self-test
+      - zero-work-report-self-test
+      - zero-work-off-self-test
+      - zero-work-allow-self-test
+      - zero-work-self-test-results
+      - planted-failures-broken-gate
+      - planted-failures-self-test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Require every CI job to succeed
         env:
           INPUT_NEEDS-JSON: ${{ toJSON(needs) }}
-          INPUT_REQUIRED-JOBS: lint,runner-env-linux,runner-env-windows,runner-env-windows-powershell,runner-env-windows-keep-dotnet,gate-and-guard,fast-gate-self-test,mixed-self-test-ran-heavy,static-check-pass-self-test,static-check-pass-ran-heavy,build-before-test-self-test,build-before-test-ran,history-self-test,history-self-test-ran,existing-baseline-self-test,static-check-fail-self-test,static-check-docs-only-skip,docs-only-self-test,static-check-linux,static-check-windows
+          INPUT_REQUIRED-JOBS: lint,runner-env-linux,runner-env-windows,runner-env-windows-powershell,runner-env-windows-keep-dotnet,gate-and-guard,fast-gate-self-test,mixed-self-test-ran-heavy,static-check-pass-self-test,static-check-pass-ran-heavy,build-before-test-self-test,build-before-test-ran,history-self-test,history-self-test-ran,existing-baseline-self-test,static-check-fail-self-test,static-check-docs-only-skip,docs-only-self-test,static-check-linux,static-check-windows,work-count-linux,work-count-windows,zero-work-enforce-self-test,zero-work-report-self-test,zero-work-off-self-test,zero-work-allow-self-test,zero-work-self-test-results,planted-failures-broken-gate,planted-failures-self-test
           INPUT_FAIL-CLOSED: "true"
           INPUT_REQUIRE-ALL-NEEDS: "true"
         run: node actions/ci-gate/src/index.js
@@ -620,4 +936,5 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           INPUT_NEEDS-JSON: ${{ toJSON(needs) }}
         run: node tools/record-main-merge.js
+
 

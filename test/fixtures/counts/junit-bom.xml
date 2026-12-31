@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="bom" tests="3" failures="1" errors="0" skipped="0">
+  <testcase classname="bom" name="ok"/>
+  <testcase classname="bom" name="ok2"/>
+  <testcase classname="bom" name="bad"><failure message="boom">boom</failure></testcase>
+</testsuite>
