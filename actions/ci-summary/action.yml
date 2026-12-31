@@ -36,7 +36,9 @@ inputs:
     required: false
     default: "off"
   zero-work-jobs:
-    description: Job ids that must report work. Empty uses uploaded count files.
+    description: >
+      Job ids that must report work. Under enforce, an empty or unspecified
+      list fails the summary. Report mode records a warning.
     required: false
     default: ""
   test-command:

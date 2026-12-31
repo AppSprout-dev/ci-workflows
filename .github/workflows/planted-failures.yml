@@ -43,9 +43,13 @@ jobs:
           check-runs-on: "true"
           runs-on: ${{ inputs.runs-on }}
       - name: Run planted failures
-        run: node .ci-workflows/tools/planted-failures.js --repo . --catalog "${{ inputs.catalog }}" --output planted-failures.json --summary planted-failures-summary.md
+        shell: bash
+        env:
+          CATALOG: ${{ inputs.catalog }}
+        run: node .ci-workflows/tools/planted-failures.js --repo . --catalog "$CATALOG" --output planted-failures.json --summary planted-failures-summary.md
       - name: Write step summary
         if: always()
+        shell: bash
         run: |
           if [ -f planted-failures-summary.md ]; then
             cat planted-failures-summary.md >> "$GITHUB_STEP_SUMMARY"

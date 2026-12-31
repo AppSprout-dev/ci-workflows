@@ -63,6 +63,14 @@ describe("fast-gate static-check", () => {
     assert.equal(result.rows.find((row) => row.job === "test-after-build").verdict, "pass");
   });
 
+  it("passes the matching zero-work job and fails closed on a missing enforce count", () => {
+    assert.match(workflow, /zero-work-jobs: \$\{\{ inputs\.build-before-test && 'test-after-build' \|\| 'test' \}\}/);
+    assert.match(workflow, /job: test-after-build/);
+    assert.match(workflow, /work-count-test-after-build\.json/);
+    assert.match(workflow, /name: work-count-test-after-build/);
+    assert.match(workflow, /if-no-files-found: \$\{\{ inputs\.zero-work-guard == 'enforce' && 'error' \|\| 'warn' \}\}/);
+  });
+
   it("skips the original test job only when build-before-test selected the counterpart", () => {
     const result = evaluate(
       {

@@ -5,9 +5,9 @@
 Zero-work guard and nightly planted-failure checks. Real result reuse stays out.
 
 - `actions/work-count` writes `work-count-<job>.json` from JUnit, TRX, runner output, or a caller file. Cleanup mode deletes stale reports before the command runs. The action does not change the test exit code.
-- `actions/ci-gate` adds opt-in `zero-work-guard` (`off`, `report`, `enforce`) and `zero-work-jobs`. Default `off` keeps v0.2.0 results. Enforce fails a succeeded job that ran zero tests, reported nothing, or uploaded no count. Report mode records the same findings and changes no result. Unknown modes fail.
+- `actions/ci-gate` adds opt-in `zero-work-guard` (`off`, `report`, `enforce`) and `zero-work-jobs`. Default `off` keeps v0.2.0 results. Enforce fails a succeeded job that ran zero tests, reported nothing, or uploaded no count. Enforce also fails when `zero-work-jobs` is empty or unspecified. A skipped guarded job is not treated as already failed. Report mode records the same findings and changes no result. Unknown modes fail.
 - A guarded job is excused only by a committed `.ci/zero-work-allow.json` entry with a reason and optional expiry. The opt-out shows in the gate log, step summary, and ci-summary. Environment variables and workflow inputs cannot switch it on.
-- `fast-gate.yml` adds opt-in `zero-work-guard`. The test job uploads a count file when the guard is on. Docs-only skips are recorded as `not-applicable`.
+- `fast-gate.yml` adds opt-in `zero-work-guard`. The test job uploads a count file when the guard is on. When `build-before-test` is true, `test-after-build` uploads `work-count-test-after-build`. ci-gate and ci-summary receive the matching `zero-work-jobs` value. Under enforce, a missing count file fails the upload. Docs-only skips are recorded as `not-applicable`.
 - `ci-summary.json` schema is `1.2.0`. New fields are optional. Readers that ignore unknown fields keep working. Summaries written as `1.0.0` and `1.1.0` remain valid.
 - `.github/workflows/planted-failures.yml` copies the commit, runs a negative control, then applies one catalog plant at a time. A missed plant, a plant that changes nothing, or a red control fails the job. This repository runs that workflow on a schedule and on pull requests. Adopters opt in.
 - File-check counts for lint and static-check are not enforced in this release.

@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { parseCatalog, makeScratchCopy, applyChange, runPlantedFailures } = require("../lib/plants");
+const { parseCatalog, makeScratchCopy, applyChange, runPlantedFailures, runGate, gateInvocation } = require("../lib/plants");
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "plants-"));
@@ -155,5 +155,89 @@ describe("plant catalog", () => {
     assert.equal(report.plants[0].result, "missed");
     assert.equal(report.result, "fail");
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("runs a pwsh gate with -NoProfile -Command", () => {
+    assert.deepEqual(gateInvocation("pwsh", "Write-Output hi"), {
+      bin: "pwsh",
+      args: ["-NoProfile", "-Command", "Write-Output hi"],
+    });
+    const dir = tempDir();
+    const result = runGate(dir, {
+      command: "if (-not $?) { exit 1 }; Write-Output pwsh-gate-ok",
+      shell: "pwsh",
+      timeout_minutes: 1,
+    });
+    assert.equal(result.status, 0, result.output);
+    assert.match(result.output, /pwsh-gate-ok/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("catches a pwsh plant after a green pwsh control", () => {
+    const root = tempDir();
+    const repo = path.join(root, "repo");
+    initRepo(repo);
+    fs.writeFileSync(
+      path.join(repo, "gate.ps1"),
+      "if (Test-Path -LiteralPath 'fail') { Write-Output 'pwsh-planted-fail'; exit 1 }\nexit 0\n",
+    );
+    spawnSync("git", ["add", "gate.ps1"], { cwd: repo });
+    spawnSync("git", ["commit", "-m", "pwsh-gate"], { cwd: repo });
+    const catalog = path.join(repo, "catalog.json");
+    fs.writeFileSync(
+      catalog,
+      JSON.stringify({
+        format_version: 1,
+        gate: { command: "pwsh -NoProfile -File gate.ps1", shell: "pwsh", timeout_minutes: 1 },
+        plants: [
+          {
+            id: "create-fail",
+            what: "create the fail marker",
+            change: { type: "write", file: "fail", contents: "1\n" },
+            expect: { gate: "red", signal: { message_contains: "pwsh-planted-fail" } },
+            targets: "gate",
+            source: "test",
+          },
+        ],
+      }),
+    );
+    spawnSync("git", ["add", "catalog.json"], { cwd: repo });
+    spawnSync("git", ["commit", "-m", "catalog"], { cwd: repo });
+    const report = runPlantedFailures({ repo, catalogPath: catalog, workRoot: path.join(root, "work") });
+    assert.equal(report.control, "green", report.output || "");
+    assert.equal(report.plants[0].result, "caught");
+    assert.equal(report.result, "pass");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("times out a hung plant instead of waiting forever", () => {
+    const dir = tempDir();
+    const started = Date.now();
+    const result = runGate(dir, { command: "sleep 30", shell: "bash", timeout_minutes: 0.01 });
+    assert.equal(result.status, 1);
+    assert.match(result.output, /timed out/);
+    assert.ok(Date.now() - started < 15000);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("rejects a zero plant timeout", () => {
+    assert.throws(
+      () =>
+        parseCatalog({
+          format_version: 1,
+          gate: { command: "true", timeout_minutes: 0 },
+          plants: [
+            {
+              id: "x",
+              what: "x",
+              change: { type: "write", file: "a", contents: "b" },
+              expect: { gate: "red", signal: { message_contains: "fail" } },
+              targets: "gate",
+              source: "test",
+            },
+          ],
+        }),
+      /timeout_minutes must be a positive number/,
+    );
   });
 });

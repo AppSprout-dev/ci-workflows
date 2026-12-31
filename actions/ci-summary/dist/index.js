@@ -1439,7 +1439,7 @@ function parseTrxCounts(xml) {
   }
   const executed = executedAttr != null ? executedAttr : passed + failed;
   const skipped = notExecuted;
-  if (total != null && executed + skipped > total && executed > total) {
+  if (total != null && executed > total) {
     return {
       status: "error",
       executed: null,
@@ -1945,11 +1945,33 @@ function evaluateZeroWork(input) {
   const needs = input.needs || {};
   const counts = input.workCounts || {};
   const listed = input.guardedJobs || [];
-  const guardedJobs = listed.length ? listed : Object.keys(counts);
   const allowByJob = new Map((input.allowJobs || []).map((entry) => [entry.job, entry]));
   const skipHeavy = docsOnlySkip(needs) || changesFailed(needs);
   const commandsProvided = Boolean(input.commands);
   const testCommand = String(((input.commands || {}).test) || "").trim();
+
+  if (!listed.length) {
+    const reason = "zero-work: expected jobs are empty or unspecified";
+    if (mode === "enforce") {
+      rows.push({
+        job: "zero-work-jobs",
+        result: "(missing)",
+        verdict: "FAIL",
+        reason,
+      });
+      failedJobs.push("zero-work-jobs");
+      return { mode, guardedJobs: [], failedJobs, rows, records, failed: true };
+    }
+    rows.push({
+      job: "zero-work-jobs",
+      result: "(missing)",
+      verdict: "warn",
+      reason: `${reason} (report mode)`,
+    });
+    return { mode, guardedJobs: [], failedJobs, rows, records, failed: false };
+  }
+
+  const guardedJobs = listed;
 
   for (const job of guardedJobs) {
     const result = String(((needs[job] || {}).result) || "");
@@ -1993,7 +2015,7 @@ function evaluateZeroWork(input) {
       continue;
     }
 
-    if (result && result !== "success") {
+    if (result === "failure" || result === "cancelled") {
       records[job] = recordFrom(count, mode, "ok", "job already failed");
       continue;
     }
@@ -2002,7 +2024,10 @@ function evaluateZeroWork(input) {
     let problem = null;
     /** @type {string} */
     let verdict = "ok";
-    if (!count) {
+    if (result === "skipped") {
+      problem = `zero-work: ${job} was skipped`;
+      verdict = "no-report";
+    } else if (!count) {
       problem = `zero-work: ${job} uploaded no count file`;
       verdict = "no-report";
     } else if (count.status === "error") {

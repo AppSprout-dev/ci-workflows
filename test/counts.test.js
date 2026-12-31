@@ -93,6 +93,14 @@ describe("count readers", () => {
     assert.equal(counts.status, "error");
   });
 
+  it("fails closed when TRX executed is larger than total", () => {
+    const counts = parseTrxCounts(
+      '<TestRun><ResultSummary><Counters total="1" executed="2" passed="2" failed="0" notExecuted="0" /></ResultSummary></TestRun>',
+    );
+    assert.equal(counts.status, "error");
+    assert.match(counts.message, /larger than total/);
+  });
+
   it("sums cargo test result lines and treats ignored as skipped", () => {
     const counts = parseCargoCounts(fixture("cargo-pass.txt"));
     assert.equal(counts.status, "counted");

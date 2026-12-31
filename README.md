@@ -96,17 +96,19 @@ Every job writes a short step summary. Fast-gate uploads JUnit XML and one `ci-s
 
 A test command can exit 0 after running nothing. `zero-work-guard` on `fast-gate.yml` or `actions/ci-gate` makes that a counted result. The default is `off`, so moving `@v0` does not change a caller that leaves the input unset.
 
-When the guard is `report` or `enforce`, the test job deletes stale report files, sets `CI_JUNIT_PATH` and `CI_WORK_COUNT_PATH`, runs the caller command, then runs `actions/work-count`. ci-gate reads the uploaded count. Enforce fails a succeeded job that executed zero tests, wrote no readable report, or uploaded no count file. Report mode records the same findings and leaves the job result unchanged. A missing count is never treated as a pass when enforce is on.
+When the guard is `report` or `enforce`, the test job deletes stale report files, sets `CI_JUNIT_PATH` and `CI_WORK_COUNT_PATH`, runs the caller command, then runs `actions/work-count`. ci-gate reads the uploaded count. Enforce fails a succeeded job that executed zero tests, wrote no readable report, or uploaded no count file. Report mode records the same findings and leaves the job result unchanged. A missing count is never treated as a pass when enforce is on. Under enforce, an empty or unspecified `zero-work-jobs` list also fails. `fast-gate.yml` names `test`, or `test-after-build` when `build-before-test` is true. A skipped guarded job is not treated as already failed.
 
 Write JUnit XML to `CI_JUNIT_PATH` when you can. A custom program can write `{"executed": N}` to `CI_WORK_COUNT_PATH`. A job that legitimately does no countable work can be left out of `zero-work-jobs`, or excused by a committed `.ci/zero-work-allow.json` entry with a reason and optional expiry. That entry shows in the gate log and in ci-summary as `opted-out`. An environment variable cannot excuse a job.
 
 Docs-only changes skip lint, test, and build on purpose. The guard records `not-applicable` and does not fail. This release counts tests only. A lint or static-check run that scanned zero files is future work.
 
+The guard stays opt-in. A caller repository switches it from `off` to `report` or `enforce` only after evidence that its test command writes a countable report on real runs, including a ci-summary that shows `executed` counts and a check that a zero-test or missing-count run fails under enforce. The repository owner decides, after the shared-workflows maintainer reviews that evidence. Until that review, the guard stays `off`. Moving `@v0` does not turn it on.
+
 ## Planted failures
 
-`.github/workflows/planted-failures.yml` copies the commit under test, runs the gate on an unchanged scratch copy, then applies one catalog plant at a time. The control must be green. Each plant must turn the gate red for the expected reason. A plant that stays green means the gate has a hole. The scratch copy has no remote, and the workflow token stays read-only.
+`.github/workflows/planted-failures.yml` copies the commit under test, runs the gate on an unchanged scratch copy, then applies one catalog plant at a time. The control must be green. Each plant must turn the gate red for the expected reason. A plant that stays green means the gate has a hole. The scratch copy has no remote, and the workflow token stays read-only. Each plant run has its own timeout.
 
-This repository runs that check on a schedule and on pull requests, on standard GitHub-hosted runners. Other repositories opt in with a catalog at `.ci/plants/catalog.json` and a caller workflow. `timeout-minutes` is required. Plants should use the fast gate only.
+This repository runs that check on a schedule and on pull requests, on standard GitHub-hosted runners. Other repositories stay opt-in. A repository turns the workflow on with a catalog at `.ci/plants/catalog.json` and a caller workflow only after evidence that the negative control is green and each plant goes red for the expected reason. That evidence is a `planted-failures.json` from the run. The repository owner decides, after the shared-workflows maintainer reviews that evidence. `timeout-minutes` is required. Plants should use the fast gate only.
 
 ## How to roll out a change safely
 

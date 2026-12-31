@@ -230,4 +230,22 @@ describe("ci-summary", () => {
     assert.equal(summary.jobs.find((job) => job.job === "test").work.verdict, "opted-out");
     assert.equal(summary.conclusion, "success");
   });
+
+  it("fails the summary under enforce when zero-work-jobs is unspecified", () => {
+    const summary = buildSummary({
+      needs: {
+        changes: { result: "success", outputs: { run_heavy: "true", docs_only: "false" } },
+        test: { result: "success" },
+        "ci-gate": { result: "success" },
+      },
+      junitDir: path.join(os.tmpdir(), "missing-junit"),
+      logDir: path.join(os.tmpdir(), "missing-logs"),
+      env: {},
+      workCounts: {},
+      zeroWorkGuard: "enforce",
+      testCommand: "pytest",
+    });
+    assert.equal(summary.conclusion, "failure");
+    assert.equal(summary.failed_jobs.some((item) => item.rule === "zero-work"), true);
+  });
 });

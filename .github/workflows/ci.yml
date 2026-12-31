@@ -720,6 +720,62 @@ jobs:
             exit 1
           fi
           echo "enforce correctly failed ci-gate for a filtered run that selected nothing"
+      - name: A missing count artifact fails under enforce
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"success"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: ""
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test
+          INPUT_WORK-COUNT-DIR: work-count-artifacts-missing
+        run: |
+          set -euo pipefail
+          mkdir -p work-count-artifacts-missing
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted a missing count artifact under enforce" >&2
+            exit 1
+          fi
+          echo "enforce correctly failed ci-gate for a missing count artifact"
+      - name: Unspecified zero-work-jobs fails under enforce even with no count files
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"success"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: ""
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_WORK-COUNT-DIR: work-count-artifacts-missing
+        run: |
+          set -euo pipefail
+          mkdir -p work-count-artifacts-missing
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted enforce with unspecified zero-work-jobs" >&2
+            exit 1
+          fi
+          echo "enforce correctly failed ci-gate when zero-work-jobs was unspecified"
+      - name: build-before-test with zero executed tests fails under enforce
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"skipped"},"test-after-build":{"result":"success"},"build":{"result":"success"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: "build"
+          INPUT_BUILD-BEFORE-TEST: "true"
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test-after-build
+          INPUT_WORK-COUNT-DIR: work-count-artifacts-after-build
+        run: |
+          set -euo pipefail
+          mkdir -p work-count-artifacts-after-build/work-count-test-after-build
+          printf '%s\n' '{"job":"test-after-build","kind":"tests","source":"junit","executed":0,"skipped":0,"failed":0,"status":"counted"}' \
+            > work-count-artifacts-after-build/work-count-test-after-build/work-count-test-after-build.json
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted a zero-test test-after-build job under enforce" >&2
+            exit 1
+          fi
+          echo "enforce correctly failed ci-gate for build-before-test with zero executed tests"
 
   zero-work-report-self-test:
     name: zero-work-report-self-test
