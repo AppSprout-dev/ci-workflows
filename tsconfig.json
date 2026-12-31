@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "strict": true,
+    "noEmit": true,
+    "target": "ES2022",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "skipLibCheck": true,
+    "types": ["node"],
+    "resolveJsonModule": true
+  },
+  "include": ["actions/*/src/**/*.js", "lib/**/*.js", "tools/**/*.js", "types/**/*.d.ts"],
+  "exclude": ["actions/*/dist/**", "node_modules"]
+}

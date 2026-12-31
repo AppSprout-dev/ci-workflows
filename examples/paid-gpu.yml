@@ -1,0 +1,21 @@
+name: paid-gpu
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_paid_run:
+        description: Type APPROVED to authorize a paid or GPU run
+        required: true
+        default: DENIED
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  gpu:
+    uses: AppSprout-dev/ci-workflows/.github/workflows/paid-gpu.yml@v0
+    with:
+      confirm_paid_run: ${{ inputs.confirm_paid_run }}
+      gpu-command: python3 validate_gpu.py

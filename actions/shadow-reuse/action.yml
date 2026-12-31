@@ -1,0 +1,52 @@
+name: shadow-reuse
+description: >
+  Compute a content-addressed reuse key and record whether a prior success
+  would have matched. Shadow mode never skips, short-circuits, or changes
+  the job result. Perf, nightly, paid, GPU, and hardware jobs are never eligible.
+author: AppSprout-dev
+inputs:
+  job-id:
+    description: Job id whose declared inputs are listed in the reuse config.
+    required: true
+  command:
+    description: Exact command the job will run.
+    required: false
+    default: ""
+  config:
+    description: Path to .ci/reuse.json in the caller repository.
+    required: false
+    default: .ci/reuse.json
+  record-dir:
+    description: Directory of shadow records. Empty uses runner temp.
+    required: false
+    default: ""
+  workflow-path:
+    description: Workflow file hashed into the key.
+    required: false
+    default: .github/workflows/fast-gate.yml
+  working-directory:
+    description: Caller repository root.
+    required: false
+    default: "."
+  base-sha:
+    description: Base SHA used to detect reuse-config changes.
+    required: false
+    default: ""
+  kind:
+    description: Job kind. perf, nightly, paid, gpu, and hardware are never eligible.
+    required: false
+    default: ""
+  ci-workflows-sha:
+    description: ci-workflows commit hashed into the key.
+    required: false
+    default: ""
+outputs:
+  prediction:
+    description: would-reuse or would-run.
+  key:
+    description: Computed reuse key when the job is eligible.
+  skip:
+    description: Always false. Shadow mode never skips a job.
+runs:
+  using: node24
+  main: dist/index.js

@@ -1,0 +1,59 @@
+name: static-check
+description: >
+  Run pinned type checks and custom rules, apply the baseline ratchet, and write
+  static-check.json. A missing tool or bad config is an error, never a pass.
+  The caller installs toolchains and project dependencies first.
+author: AppSprout-dev
+inputs:
+  config:
+    description: Path to the static-check config. Default .ci/static-check.json.
+    required: false
+    default: ".ci/static-check.json"
+  mode:
+    description: enforce fails the step on new findings. report records them and exits 0.
+    required: false
+    default: enforce
+  scope:
+    description: all or changed. Empty uses the config value, then changed.
+    required: false
+    default: ""
+  stage:
+    description: auto, fast, build, or all. auto runs every configured check.
+    required: false
+    default: auto
+  base-sha:
+    description: Merge-base or base SHA used for the baseline ratchet and changed scope.
+    required: false
+    default: ""
+  working-directory:
+    description: Project directory.
+    required: false
+    default: "."
+  github-token:
+    description: Token with pull-requests:read used to verify a baseline override approval.
+    required: false
+    default: ""
+  skip-result:
+    description: When set, write this result and exit without running tools. Used for skipped-docs-only.
+    required: false
+    default: ""
+  require-dependencies:
+    description: When true, fail if a language that needs installed packages has none and no install ran.
+    required: false
+    default: "false"
+  install-command:
+    description: Install command already run by the caller. Empty means none.
+    required: false
+    default: ""
+outputs:
+  result:
+    description: pass, fail, or error.
+  findings:
+    description: Total findings after the tools ran.
+  new-findings:
+    description: Findings that are not in the baseline and count toward failure.
+  report-path:
+    description: Path of static-check.json.
+runs:
+  using: node24
+  main: dist/index.js

@@ -1,0 +1,9 @@
+node_modules/
+.ci-workflows/
+junit-artifacts/
+job-logs/
+ci-summary.json
+.ci-cache/
+*.log
+__pycache__/
+*.pyc

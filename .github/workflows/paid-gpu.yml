@@ -1,0 +1,138 @@
+name: paid-gpu
+
+on:
+  workflow_call:
+    inputs:
+      confirm_paid_run:
+        description: Type APPROVED to authorize a paid or GPU run. Default DENIED.
+        required: false
+        type: string
+        default: DENIED
+      runs-on:
+        description: JSON array of runner labels. Empty uses the visibility default.
+        required: false
+        type: string
+        default: ""
+      gpu-command:
+        description: Command to run after the fail-closed approval check.
+        required: true
+        type: string
+      toolchains:
+        description: Comma-separated toolchains for runner-env.
+        required: false
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Job timeout.
+        required: false
+        type: number
+        default: 30
+      working-directory:
+        description: Working directory for the command.
+        required: false
+        type: string
+        default: "."
+      shell:
+        description: bash or pwsh.
+        required: false
+        type: string
+        default: bash
+      force-isolation:
+        description: Force per-runner isolation on GitHub-hosted runners.
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-paid-gpu-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  paid-gpu:
+    name: paid-gpu
+    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      # First steps: fail closed before any checkout. Native shells keep this
+      # independent of Python and of checking out caller code.
+      - name: Fail closed unless confirm_paid_run is APPROVED (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          CONFIRM_PAID_RUN: ${{ inputs.confirm_paid_run }}
+        run: |
+          if [ "${CONFIRM_PAID_RUN}" != "APPROVED" ]; then
+            echo "paid-gpu: DENIED (confirm_paid_run=${CONFIRM_PAID_RUN}). Type APPROVED to authorize a paid or GPU run." >&2
+            exit 1
+          fi
+          echo "paid-gpu: APPROVED"
+      - name: Fail closed unless confirm_paid_run is APPROVED (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CONFIRM_PAID_RUN: ${{ inputs.confirm_paid_run }}
+        run: |
+          if ($env:CONFIRM_PAID_RUN -ne 'APPROVED') {
+            Write-Error "paid-gpu: DENIED (confirm_paid_run=$env:CONFIRM_PAID_RUN). Type APPROVED to authorize a paid or GPU run."
+            exit 1
+          }
+          Write-Output 'paid-gpu: APPROVED'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+      - name: Validate inputs
+        uses: ./.ci-workflows/actions/validate-inputs
+        with:
+          check-shell: "true"
+          check-toolchains: "true"
+          check-runs-on: "true"
+          shell: ${{ inputs.shell }}
+          toolchains: ${{ inputs.toolchains }}
+          runs-on: ${{ inputs.runs-on }}
+          force-isolation: ${{ inputs.force-isolation }}
+      - name: Prepare runner environment
+        id: runner_env
+        uses: ./.ci-workflows/actions/runner-env
+        with:
+          rust: ${{ contains(inputs.toolchains, 'rust') }}
+          python-uv: ${{ contains(inputs.toolchains, 'python-uv') }}
+          node: ${{ contains(inputs.toolchains, 'node') }}
+          dotnet: ${{ contains(inputs.toolchains, 'dotnet') }}
+          force-isolation: ${{ inputs.force-isolation }}
+      - name: Paid or GPU command
+        if: inputs.shell != 'pwsh'
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
+        run: ${{ inputs.gpu-command }}
+      - name: Paid or GPU command (pwsh)
+        if: inputs.shell == 'pwsh'
+        shell: pwsh
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
+        run: ${{ inputs.gpu-command }}
+      - name: Upload JUnit XML
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-paid-gpu
+          path: ${{ runner.temp }}/junit.xml
+          if-no-files-found: warn
+      - name: Job summary
+        if: always()
+        uses: ./.ci-workflows/actions/job-summary
+        with:
+          title: paid-gpu
+          status: ${{ job.status }}

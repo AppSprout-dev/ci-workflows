@@ -1,0 +1,132 @@
+name: runner-env
+description: >
+  Isolate toolchain, package, virtualenv, and build-output directories per
+  self-hosted runner. No-op on GitHub-hosted runners unless force-isolation
+  is true. Linux uses bash. Windows prefers pwsh when it is on PATH and
+  falls back to Windows PowerShell 5.1. Existing toolchains on PATH are
+  reused and never replaced.
+author: AppSprout-dev
+
+inputs:
+  rust:
+    description: >
+      Set up an isolated Rust toolchain (rustup, cargo, rustc). Accepts
+      true/false and the aliases 1/yes/on and 0/no/off. Any other value fails.
+    required: false
+    default: "false"
+  python-uv:
+    description: Set up isolated uv, Python install dir, cache, and virtualenv.
+    required: false
+    default: "false"
+  node:
+    description: Isolate npm/yarn/pnpm caches and ensure Node is available.
+    required: false
+    default: "false"
+  dotnet:
+    description: Isolate NuGet packages and the .NET CLI home; ensure dotnet is available.
+    required: false
+    default: "false"
+  rust-components:
+    description: Extra rustup components to require, comma-separated (for example clippy).
+    required: false
+    default: ""
+  python-version:
+    description: Python version for uv when python-uv is enabled.
+    required: false
+    default: "3.12"
+  dotnet-channel:
+    description: >
+      .NET SDK channel used only when dotnet is requested and no dotnet
+      command is already on PATH. Default 8.0. An existing SDK is never
+      replaced, including a machine that already has .NET 10.
+    required: false
+    default: "8.0"
+  force-isolation:
+    description: >
+      Force per-runner isolation even on GitHub-hosted runners. Use this in
+      tests. Production callers should leave this false so GitHub-hosted jobs
+      stay a no-op and use actions/cache instead.
+    required: false
+    default: "false"
+  cache-root:
+    description: Override CI_CACHE_ROOT. Empty means ${CI_CACHE_ROOT:-$HOME/.ci-cache}.
+    required: false
+    default: ""
+
+outputs:
+  isolated:
+    description: true when per-runner isolation ran.
+    value: ${{ steps.setup-unix.outputs.isolated || steps.setup-windows.outputs.isolated }}
+  warm:
+    description: true when this run reused an existing isolated cache and skipped installs.
+    value: ${{ steps.setup-unix.outputs.warm || steps.setup-windows.outputs.warm }}
+  runner_key:
+    description: Sanitized RUNNER_NAME used as the cache subdirectory.
+    value: ${{ steps.setup-unix.outputs.runner_key || steps.setup-windows.outputs.runner_key }}
+  cache_root:
+    description: Absolute isolated cache root for this runner, or empty on no-op.
+    value: ${{ steps.setup-unix.outputs.cache_root || steps.setup-windows.outputs.cache_root }}
+  rust_ready:
+    description: true when the requested Rust toolchain is usable.
+    value: ${{ steps.setup-unix.outputs.rust_ready || steps.setup-windows.outputs.rust_ready }}
+  python_ready:
+    description: true when uv/Python is usable for the requested python-uv toolchain.
+    value: ${{ steps.setup-unix.outputs.python_ready || steps.setup-windows.outputs.python_ready }}
+  node_ready:
+    description: true when Node is usable.
+    value: ${{ steps.setup-unix.outputs.node_ready || steps.setup-windows.outputs.node_ready }}
+  dotnet_ready:
+    description: true when dotnet is usable.
+    value: ${{ steps.setup-unix.outputs.dotnet_ready || steps.setup-windows.outputs.dotnet_ready }}
+  installs_skipped:
+    description: true when every requested toolchain was already present.
+    value: ${{ steps.setup-unix.outputs.installs_skipped || steps.setup-windows.outputs.installs_skipped }}
+
+
+runs:
+  using: composite
+  steps:
+    - name: Isolate runner environment (Linux/macOS bash)
+      id: setup-unix
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        INPUT_RUST: ${{ inputs.rust }}
+        INPUT_PYTHON_UV: ${{ inputs.python-uv }}
+        INPUT_NODE: ${{ inputs.node }}
+        INPUT_DOTNET: ${{ inputs.dotnet }}
+        INPUT_RUST_COMPONENTS: ${{ inputs.rust-components }}
+        INPUT_PYTHON_VERSION: ${{ inputs.python-version }}
+        INPUT_DOTNET_CHANNEL: ${{ inputs.dotnet-channel }}
+        INPUT_FORCE_ISOLATION: ${{ inputs.force-isolation }}
+        INPUT_CACHE_ROOT: ${{ inputs.cache-root }}
+      run: bash "${GITHUB_ACTION_PATH}/setup.sh"
+
+    - name: Isolate runner environment (Windows)
+      id: setup-windows
+      if: runner.os == 'Windows'
+      shell: powershell
+      env:
+        INPUT_RUST: ${{ inputs.rust }}
+        INPUT_PYTHON_UV: ${{ inputs.python-uv }}
+        INPUT_NODE: ${{ inputs.node }}
+        INPUT_DOTNET: ${{ inputs.dotnet }}
+        INPUT_RUST_COMPONENTS: ${{ inputs.rust-components }}
+        INPUT_PYTHON_VERSION: ${{ inputs.python-version }}
+        INPUT_DOTNET_CHANNEL: ${{ inputs.dotnet-channel }}
+        INPUT_FORCE_ISOLATION: ${{ inputs.force-isolation }}
+        INPUT_CACHE_ROOT: ${{ inputs.cache-root }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $setup = Join-Path $env:GITHUB_ACTION_PATH 'setup.ps1'
+        $pwshCmd = Get-Command -Name pwsh -ErrorAction SilentlyContinue
+        if ($null -ne $pwshCmd) {
+          Write-Output ("runner-env: using pwsh at {0}" -f $pwshCmd.Source)
+          & $pwshCmd.Source -NoProfile -File $setup
+        } else {
+          Write-Output 'runner-env: pwsh not found; using Windows PowerShell'
+          & $setup
+        }
+        if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+          exit $LASTEXITCODE
+        }

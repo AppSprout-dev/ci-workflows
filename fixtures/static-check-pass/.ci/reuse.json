@@ -1,0 +1,7 @@
+{
+  "jobs": {
+    "lint": { "inputs": ["app.py"] },
+    "test": { "inputs": ["app.py"] },
+    "build": { "inputs": ["app.py"] }
+  }
+}

@@ -1,0 +1,53 @@
+name: ci-gate
+description: >
+  Pass only when required jobs succeeded. Default mode matches fast-gate:
+  changes and docs must succeed, and lint/test/build may skip only after a
+  docs-only decision. Pass required-jobs and fail-closed to gate an arbitrary
+  caller job list without a changes job.
+author: AppSprout-dev
+inputs:
+  needs-json:
+    description: toJSON(needs) from the ci-gate job.
+    required: true
+  lint-command:
+    description: Caller lint command; empty means the lint job is optional. Used in fast-gate mode.
+    required: false
+    default: ""
+  test-command:
+    description: Caller test command; empty means the test job is optional. Used in fast-gate mode.
+    required: false
+    default: ""
+  build-command:
+    description: Caller build command; empty means the build job is optional. Used in fast-gate mode.
+    required: false
+    default: ""
+  required-jobs:
+    description: >
+      Comma-separated or JSON array of job ids that must succeed. When set,
+      ci-gate ignores the fast-gate changes/docs/lint/test/build contract and
+      evaluates this list. Empty with fail-closed true evaluates every job in
+      needs-json.
+    required: false
+    default: ""
+  fail-closed:
+    description: >
+      When true, any required job whose result is failure, skipped, cancelled,
+      or missing fails the gate. Does not consult changes.outputs.run_heavy.
+      Accepts true/false and the aliases 1/yes/on and 0/no/off. Any other
+      value fails the action.
+    required: false
+    default: "false"
+  build-before-test:
+    description: When true, the original test job may skip because test-after-build ran.
+    required: false
+    default: "false"
+  require-all-needs:
+    description: >
+      When true, fail if any job in needs is missing from required-jobs, or if
+      any listed job is missing from needs. Empty required-jobs checks every
+      job in needs. Default false keeps the documented partial-list behavior.
+    required: false
+    default: "false"
+runs:
+  using: node24
+  main: dist/index.js

@@ -1,0 +1,20 @@
+name: perf-gate
+
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  perf:
+    uses: AppSprout-dev/ci-workflows/.github/workflows/perf-gate.yml@v0
+    with:
+      perf-command: python3 bench.py
+      reference-command: python3 bench_reference.py
+      repeats: 200
+      warmup: 12
+      max-ratio: "1.25"

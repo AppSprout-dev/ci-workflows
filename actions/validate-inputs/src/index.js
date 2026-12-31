@@ -1,0 +1,72 @@
+"use strict";
+
+const core = require("../../../lib/action");
+const {
+  parseBoolean,
+  parseShell,
+  parseToolchains,
+  parseRunsOn,
+  parseNonNegativeInt,
+  parsePositiveInt,
+  parseStaticCheck,
+} = require("../../../lib/validate");
+const { errorMessage } = require("../../../lib/errors");
+
+/**
+ * @param {string} name
+ * @returns {boolean}
+ */
+function flag(name) {
+  return parseBoolean(core.getInput(name) || "false", name, { defaultValue: false });
+}
+
+async function run() {
+  const checked = [];
+
+  if (flag("check-shell") || core.getInput("shell")) {
+    const shell = parseShell(core.getInput("shell"), "shell");
+    checked.push(`shell=${shell}`);
+  }
+  if (flag("check-toolchains") || core.getInput("toolchains")) {
+    const toolchains = parseToolchains(core.getInput("toolchains"), "toolchains");
+    checked.push(`toolchains=${toolchains.join(",") || "(none)"}`);
+  }
+  if (flag("check-runs-on") || core.getInput("runs-on")) {
+    const runsOn = parseRunsOn(core.getInput("runs-on"), "runs-on");
+    checked.push(`runs-on=${runsOn ? JSON.stringify(runsOn) : "(default)"}`);
+  }
+
+  for (const name of [
+    "fail-closed",
+    "require-all-needs",
+    "rust",
+    "python-uv",
+    "node",
+    "dotnet",
+    "force-isolation",
+  ]) {
+    const raw = core.getInput(name);
+    if (raw) {
+      const value = parseBoolean(raw, name, { defaultValue: false });
+      checked.push(`${name}=${value}`);
+    }
+  }
+
+  if (core.getInput("warmup")) {
+    checked.push(`warmup=${parseNonNegativeInt(core.getInput("warmup"), "warmup", 12)}`);
+  }
+  if (core.getInput("repeats")) {
+    checked.push(`repeats=${parsePositiveInt(core.getInput("repeats"), "repeats", 200)}`);
+  }
+  if (core.getInput("static-check") || flag("check-static-check")) {
+    checked.push(`static-check=${parseStaticCheck(core.getInput("static-check"))}`);
+  }
+
+  core.info(`validate-inputs: ok (${checked.join("; ") || "nothing to check"})`);
+}
+
+if (require.main === module) {
+  run().catch((err) => core.setFailed(errorMessage(err)));
+}
+
+module.exports = { run };

@@ -1,0 +1,30 @@
+name: path-decide
+description: Decide run_heavy and docs_only from path-filter outputs and the event. A docs-only label cannot skip checks.
+author: AppSprout-dev
+inputs:
+  event-name:
+    description: GitHub event name.
+    required: false
+    default: ""
+  code-changed:
+    description: true when dorny/paths-filter matched the force-full-ci filter.
+    required: false
+    default: "false"
+  docs-changed:
+    description: true when dorny/paths-filter matched the docs filter.
+    required: false
+    default: "false"
+  other-changed:
+    description: true when any changed file does not match docs-paths.
+    required: false
+    default: "false"
+outputs:
+  run_heavy:
+    description: true when Tier 1 heavy jobs should run.
+  docs_only:
+    description: true when only documentation changed.
+  reason:
+    description: Why the decision was made.
+runs:
+  using: node24
+  main: dist/index.js

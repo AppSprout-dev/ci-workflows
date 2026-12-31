@@ -1,0 +1,24 @@
+# Caller for a public repository. Public repos use standard GitHub-hosted
+# runners, which are free for public repositories.
+name: fast-gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  ci:
+    uses: AppSprout-dev/ci-workflows/.github/workflows/fast-gate.yml@v0
+    with:
+      runs-on: '["ubuntu-latest"]'
+      lint-command: python3 -m py_compile hello.py
+      test-command: python3 run_tests.py
+      docs-command: test -f README.md
+      working-directory: fixtures/tiny-project
+      shell: bash

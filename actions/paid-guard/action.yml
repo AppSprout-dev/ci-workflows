@@ -1,0 +1,11 @@
+name: paid-guard
+description: Fail closed unless confirm-paid-run is exactly APPROVED. Run this before checkout.
+author: AppSprout-dev
+inputs:
+  confirm-paid-run:
+    description: Must be exactly APPROVED. Default DENIED.
+    required: false
+    default: DENIED
+runs:
+  using: node24
+  main: dist/index.js

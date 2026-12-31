@@ -1,0 +1,139 @@
+# Compiled Windows app caller that should keep its own workflow.
+# Use this shape when the repository already has required job names, one shared
+# build artifact, several test legs, or a secret that must live in a single step.
+# Do not call fast-gate.yml in that case: a reusable workflow prefixes job names
+# and cannot express this graph.
+#
+# runner-env works on Windows PowerShell 5.1 when pwsh is absent. It reuses an
+# existing dotnet on PATH and does not install SDK 8.0 over a machine with .NET 10.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ["self-hosted", "Windows", "X64", "my-windows-runner"]
+    steps:
+      - uses: AppSprout-dev/ci-workflows/actions/runner-env@v0
+        with:
+          dotnet: "true"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Optional early check. The caller installs the SDK first. C# runs ast-grep
+      # here; compiler analyzers stay in the existing build step.
+      # - uses: AppSprout-dev/ci-workflows/actions/static-check@v0
+      #   with:
+      #     stage: fast
+      - name: Restore
+        env:
+          NUGET_AUTH_TOKEN: ${{ secrets.NUGET_AUTH_TOKEN }}
+        shell: powershell
+        run: |
+          $sourceCred = 'NuGetPackageSourceCredentials_my-feed'
+          [System.Environment]::SetEnvironmentVariable(
+            $sourceCred,
+            "Username=${{ github.actor }};Password=$env:NUGET_AUTH_TOKEN")
+          try {
+            dotnet restore App.csproj -r win-x64
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            [System.Environment]::SetEnvironmentVariable($sourceCred, $null)
+            [System.Environment]::SetEnvironmentVariable('NUGET_AUTH_TOKEN', $null)
+          }
+      - name: Build Release win-x64
+        id: gate
+        shell: powershell
+        run: dotnet build App.csproj -r win-x64 -c Release --no-restore
+      - name: Upload built app
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-bin
+          path: bin/Release/net10.0/win-x64/
+          if-no-files-found: error
+      - name: Job summary
+        if: always()
+        uses: AppSprout-dev/ci-workflows/actions/job-summary@v0
+        with:
+          title: build
+          status: ${{ job.status }}
+
+  check-a:
+    needs: build
+    runs-on: ["self-hosted", "Windows", "X64", "my-windows-runner"]
+    steps:
+      - uses: AppSprout-dev/ci-workflows/actions/runner-env@v0
+        with:
+          dotnet: "true"
+      - uses: actions/download-artifact@v8
+        with:
+          name: app-bin
+          path: app-bin
+      - name: Unit tests
+        shell: powershell
+        run: dotnet .\app-bin\App.dll --check-a
+      - name: Job summary
+        if: always()
+        uses: AppSprout-dev/ci-workflows/actions/job-summary@v0
+        with:
+          title: check-a
+          status: ${{ job.status }}
+
+  check-b:
+    needs: build
+    runs-on: ["self-hosted", "Windows", "X64", "my-windows-runner"]
+    steps:
+      - uses: AppSprout-dev/ci-workflows/actions/runner-env@v0
+        with:
+          dotnet: "true"
+      - uses: actions/download-artifact@v8
+        with:
+          name: app-bin
+          path: app-bin
+      - name: Integration tests
+        shell: powershell
+        run: dotnet .\app-bin\App.dll --check-b
+      - name: Job summary
+        if: always()
+        uses: AppSprout-dev/ci-workflows/actions/job-summary@v0
+        with:
+          title: check-b
+          status: ${{ job.status }}
+
+  ci-gate:
+    if: always()
+    needs: [build, check-a, check-b]
+    runs-on: ["self-hosted", "Windows", "X64", "my-windows-runner"]
+    steps:
+      - uses: AppSprout-dev/ci-workflows/actions/ci-gate@v0
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          required-jobs: build,check-a,check-b
+          fail-closed: "true"
+
+  ci-summary:
+    if: always()
+    needs: [build, check-a, check-b, ci-gate]
+    runs-on: ["self-hosted", "Windows", "X64", "my-windows-runner"]
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: junit-*
+          path: junit-artifacts
+          merge-multiple: false
+      - uses: AppSprout-dev/ci-workflows/actions/ci-summary@v0
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          junit-dir: junit-artifacts
+          github-token: ${{ github.token }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ci-summary
+          path: ci-summary.json
+          if-no-files-found: error

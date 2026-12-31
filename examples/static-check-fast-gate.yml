@@ -1,0 +1,25 @@
+# Opt in to check-first static checks. Leave static-check unset or off to keep
+# today's fast-gate behavior.
+name: fast-gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  ci:
+    uses: AppSprout-dev/ci-workflows/.github/workflows/fast-gate.yml@v0
+    with:
+      runs-on: '["ubuntu-latest"]'
+      lint-command: python3 -m py_compile app.py
+      test-command: python3 -m pytest
+      docs-command: test -f README.md
+      static-check: enforce
+      static-check-install-command: python3 -m pip install -e ".[dev]"
+      static-check-timeout-minutes: 10

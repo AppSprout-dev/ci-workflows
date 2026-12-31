@@ -1,0 +1,159 @@
+# ci-workflows
+
+Shared GitHub Actions workflows and setup actions for AppSprout-dev and partner repos.
+
+This repository is public on purpose. A private workflow repository can only be called by repositories owned by the same account. Callers can live under more than one owner, so the shared workflows have to be public.
+
+## What a reusable workflow is
+
+A reusable workflow is a workflow file that other repositories can call, instead of copying the same YAML into every project. The caller keeps a short workflow. The shared file lives here and starts with `on: workflow_call`.
+
+A composite or JavaScript action is a smaller reusable step, such as "set up this runner's isolated caches."
+
+## How to call it
+
+From an organization repository or a personal repository, add a caller workflow:
+
+```yaml
+jobs:
+  ci:
+    uses: AppSprout-dev/ci-workflows/.github/workflows/fast-gate.yml@v0
+    with:
+      lint-command: cargo clippy --all-targets -- -D warnings
+      test-command: cargo test --all-targets
+      toolchains: rust
+```
+
+Partner repos call the same public path. They do not need to be members of the AppSprout-dev org to use these workflows.
+
+The caller workflow should grant `contents: read`, `actions: read`, and `pull-requests: read`. The shared workflows check out this public repository at the pinned SHA, download JUnit artifacts, and read pull request labels. A `force-full-ci` label can require full CI. No label can skip lint, test, or build.
+
+`secrets: inherit` only works when the caller and the called workflow are in the same organization. Personal repositories must pass secrets by name:
+
+```yaml
+    secrets:
+      NUGET_AUTH_TOKEN: ${{ secrets.NUGET_AUTH_TOKEN }}
+```
+
+This first release does not consume caller secrets inside the shared workflows. If a command needs a secret, pass it in the caller and keep the value out of logs.
+
+## Pinning
+
+- `@v0` follows the latest v0.x tag. Use this for normal callers.
+- A full commit SHA is strict pinning. Use this when a repository must not move until someone updates the SHA on purpose.
+
+```yaml
+uses: AppSprout-dev/ci-workflows/.github/workflows/fast-gate.yml@0123456789abcdef0123456789abcdef01234567
+```
+
+The required check name is usually `ci / ci-gate` or `fast-gate / ci-gate`, depending on the caller job id. Point branch protection at that check.
+
+## When to call fast-gate, and when to keep an existing workflow
+
+Call `fast-gate.yml` when the repository can accept that workflow's job graph: `changes`, `docs`, `lint`, `test`, `build`, `ci-gate`, and `ci-summary`. That is the right default for a single lint/test/build caller.
+
+Keep the repository's own workflow and call the shared actions from it when any of these are true:
+
+- Branch protection requires exact job names. A reusable workflow prefixes those names (`ci / build` instead of `build`).
+- The app is built once and several legs download that artifact.
+- A secret must be set in one restore step and cleared afterwards.
+- Docs-only pull requests skip CI with `paths-ignore`, or skipped and cancelled legs must fail the gate.
+- The runner has Windows PowerShell 5.1 and no `pwsh`.
+
+In that shape, call `actions/runner-env`, `actions/job-summary`, `actions/ci-gate` with `required-jobs` and `fail-closed: true`, and `actions/ci-summary`. See [examples/windows-compiled-app.yml](examples/windows-compiled-app.yml).
+
+## Runner choice
+
+- Public repositories use standard GitHub-hosted runners (`ubuntu-latest`). Those minutes are free for public repositories.
+- Private repositories use self-hosted runners.
+- If the caller omits `runs-on`, the workflow picks from `github.event.repository.private`.
+- The default never selects GitHub larger runners. Pass a JSON array when you need specific labels, for example `'["self-hosted","Windows","X64","my-windows-runner"]'`.
+
+On GitHub-hosted runners, `runner-env` is a no-op and the workflow restores `actions/cache`. On self-hosted runners, `runner-env` roots toolchain and package caches under `${CI_CACHE_ROOT:-$HOME/.ci-cache}/<runner_key>/` so two runners on one machine do not share `~/.cargo`, `~/.rustup`, uv, npm, NuGet, or `target/`.
+
+If a requested toolchain is already on `PATH` and still runs, `runner-env` reuses it. Rust is checked with the runner's original `CARGO_HOME` and `RUSTUP_HOME`, because rustup proxies stop working after those homes move. If that existing Rust is not usable, `runner-env` falls back to the isolated toolchain and puts its bin on `PATH`. It does not install .NET SDK 8.0 over a machine that already has .NET 10. `dotnet-channel` is used only when `dotnet` is requested and no `dotnet` command is on `PATH`. A second `runner-env` call in the same job may reuse this runner's own isolated `dotnet`.
+
+## Tiers
+
+1. **Fast gate** (`fast-gate.yml`): path filter, lint, unit tests, docs checks, then one required `ci-gate` job. Timings are reported, not enforced. Docs-only means every changed file matches `docs-paths`, including a change that touches only `README.md`, `CHANGELOG.md`, or `docs/**`. That decision uses dorny/paths-filter with `predicate-quantifier: some-with-excludes`. Any other change, including an empty or unknown change list, runs full CI.
+2. **Perf gate** (`perf-gate.yml`): schedule or manual, own concurrency group, repeated measurements normalized against a same-run reference workload. The caller must set `max-median-ms`, `max-ratio`, or both. A missing or non-numeric limit fails the job.
+3. **Nightly** (`nightly.yml`): deeper checks on a schedule or manual run.
+4. **Paid / GPU** (`paid-gpu.yml`): manual only. `confirm_paid_run` defaults to `DENIED`. The first steps exit before checking out the caller unless the value is exactly `APPROVED`.
+
+Every job writes a short step summary. Fast-gate uploads JUnit XML and one `ci-summary.json` artifact. The schema is in [docs/ci-summary-schema.md](docs/ci-summary-schema.md).
+
+## How to roll out a change safely
+
+1. Open a pull request in this repository.
+2. Wait for this repository's own CI on GitHub-hosted runners.
+3. After merge, the maintainer tags the release (`v0.1.1`) and moves `v0`.
+4. Try the new tag on one caller repository.
+5. If that caller is green, leave `@v0` in the other callers so they pick up the moved tag.
+
+Do not point every caller at `main`. A bad commit would land everywhere at once.
+
+## Security
+
+- Pass secrets explicitly from the caller. Do not rely on `secrets: inherit` across owners.
+- Never run untrusted fork pull requests on self-hosted runners. Those machines keep credentials and a persistent disk.
+- Avoid `pull_request_target` workflows that check out pull request code. That combination runs with the base repository's secrets.
+- Keep secrets out of logs, step summaries, and cache keys. Cache keys should hash lockfiles, not tokens.
+- `paid-gpu.yml` stays fail-closed. A missing or mistyped approval must not start a paid machine.
+
+## What callers need on the runner
+
+The shared helper actions run on the Node.js runtime that ships inside the GitHub Actions runner. Callers do not install Python, Node packages, or this repository's `node_modules`.
+
+`runner-env` is native bash on Linux. On Windows it prefers `pwsh` when that command is on `PATH` and falls back to Windows PowerShell 5.1. Callers do not need to install PowerShell 7.
+
+`ci-gate` defaults to the fast-gate contract. Pass `required-jobs` (comma-separated or a JSON array) and `fail-closed: true` to require success from an arbitrary job list. In fail-closed mode, failure, skip, cancel, and a missing result all fail the gate. That mode does not read the fast-gate `changes` job. Pass `require-all-needs: true` to fail when `needs` and `required-jobs` are not the same set.
+
+Unknown input values fail closed. `shell` must be `bash` or `pwsh`. `toolchains` must be exact names from `rust`, `python-uv`, `node`, and `dotnet`. Boolean inputs accept `true`/`false` and the aliases `1`/`yes`/`on` and `0`/`no`/`off`. `runs-on` must be a non-empty JSON array of non-empty strings when set. The job is already scheduled when that check runs, so a label that matches no runner can still leave it queued.
+
+## Check first
+
+`fast-gate.yml` accepts `static-check: enforce` or `report`. The default is `off`, so moving `@v0` does not change a caller that leaves the input unset. When the input is on, the existing `changes` job installs toolchains, runs `static-check-install-command` when set, and then runs `actions/static-check`. A docs-only change skips the check and records `skipped-docs-only`. A failed or errored check fails `changes`, GitHub skips the jobs that need it, and `ci-gate` fails.
+
+C# and Rust run only ast-grep rules in `changes`. Compiler and analyzer checks stay in `build`. `build-before-test: true` makes tests wait for `build`. When `static-check` is on, the `build` checkout fetches full history so the baseline ratchet can read the base commit. If a baseline file exists and that commit is missing, the check fails.
+
+Callers that keep their own workflow can use `actions/static-check` as an early step. The caller installs toolchains and project dependencies first.
+
+Agents can run the same check from a repository root without checking out this repository:
+
+```bash
+npx -y github:AppSprout-dev/ci-workflows#<full-commit-sha> --base origin/main
+```
+
+Pin that command to the same commit as CI. Do not use the floating `v0` locally if CI is pinned. Save the command in an npm script or in `AGENTS.md`.
+
+## Shadow reuse
+
+`shadow-reuse: true` on fast-gate, or `actions/shadow-reuse` in a caller workflow, computes a content-addressed key and writes whether a prior success would have matched. The job still runs in full. Shadow mode never skips, short-circuits, or changes a job result. When it is on, lint, test, build, and test-after-build fetch full history so the prediction can compare the base commit. Perf, nightly, paid, GPU, and hardware jobs are never eligible. Real reuse is not enabled.
+
+`ci-summary` fills `failed_jobs[].step` from the current run's jobs API when `github-token` is set and the workflow grants `actions: read`. It fills `test_id` from uploaded JUnit, including a wrapper `<testsuite name="job-id">` file and UTF-8 BOM XML from Windows PowerShell 5.1. `step` stays null when the token is missing, `actions: read` is missing, the jobs API call fails, the job name cannot be matched, or the failed job has no failed step (skipped jobs have no steps). `test_id` stays null when no matching JUnit failure is present.
+
+Path filtering uses [dorny/paths-filter](https://github.com/dorny/paths-filter), pinned to a commit SHA, with `predicate-quantifier: some-with-excludes` so docs-path exclusions apply.
+
+## Examples
+
+- [examples/linux-self-hosted-private.yml](examples/linux-self-hosted-private.yml)
+- [examples/windows-self-hosted-private.yml](examples/windows-self-hosted-private.yml)
+- [examples/windows-compiled-app.yml](examples/windows-compiled-app.yml)
+- [examples/public-github-hosted.yml](examples/public-github-hosted.yml)
+- [examples/perf-gate.yml](examples/perf-gate.yml)
+- [examples/nightly.yml](examples/nightly.yml)
+- [examples/paid-gpu.yml](examples/paid-gpu.yml)
+- [examples/static-check-fast-gate.yml](examples/static-check-fast-gate.yml)
+- [examples/static-check-standalone.yml](examples/static-check-standalone.yml)
+
+## Developing this repository
+
+```bash
+npm ci
+npm test
+npm run typecheck
+npm run bundle
+npm run bundle:check
+```
+
+Commit the bundled `actions/*/dist` files. CI fails if `dist` is stale.

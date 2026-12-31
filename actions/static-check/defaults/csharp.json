@@ -1,0 +1,7 @@
+{
+  "language": "csharp",
+  "needs_dependencies": false,
+  "fast": { "tool": "ast-grep", "version": "0.51.4" },
+  "build": { "tool": "dotnet", "args": ["build"] },
+  "rules": []
+}

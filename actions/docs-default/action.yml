@@ -1,0 +1,11 @@
+name: docs-default
+description: Default documentation check that README.md exists.
+author: AppSprout-dev
+inputs:
+  working-directory:
+    description: Directory that should contain README.md.
+    required: false
+    default: "."
+runs:
+  using: node24
+  main: dist/index.js

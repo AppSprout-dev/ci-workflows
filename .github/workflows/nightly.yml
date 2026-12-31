@@ -1,0 +1,151 @@
+name: nightly
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: JSON array of runner labels. Empty uses the visibility default.
+        required: false
+        type: string
+        default: ""
+      nightly-command:
+        description: Deep-check command for the caller repository.
+        required: true
+        type: string
+      toolchains:
+        description: Comma-separated toolchains for runner-env.
+        required: false
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Job timeout.
+        required: false
+        type: number
+        default: 90
+      working-directory:
+        description: Working directory for the command.
+        required: false
+        type: string
+        default: "."
+      shell:
+        description: bash or pwsh.
+        required: false
+        type: string
+        default: bash
+      force-isolation:
+        description: Force per-runner isolation on GitHub-hosted runners.
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-nightly-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    name: nightly
+    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+      - name: Validate inputs
+        uses: ./.ci-workflows/actions/validate-inputs
+        with:
+          check-shell: "true"
+          check-toolchains: "true"
+          check-runs-on: "true"
+          shell: ${{ inputs.shell }}
+          toolchains: ${{ inputs.toolchains }}
+          runs-on: ${{ inputs.runs-on }}
+          force-isolation: ${{ inputs.force-isolation }}
+      - name: Prepare runner environment
+        id: runner_env
+        uses: ./.ci-workflows/actions/runner-env
+        with:
+          rust: ${{ contains(inputs.toolchains, 'rust') }}
+          python-uv: ${{ contains(inputs.toolchains, 'python-uv') }}
+          node: ${{ contains(inputs.toolchains, 'node') }}
+          dotnet: ${{ contains(inputs.toolchains, 'dotnet') }}
+          force-isolation: ${{ inputs.force-isolation }}
+      - name: Restore GitHub-hosted caches
+        if: steps.runner_env.outputs.isolated != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/uv
+            ~/.npm
+            ~/.nuget/packages
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: nightly-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/uv.lock', '**/package-lock.json', '**/packages.lock.json') }}
+      - name: Nightly deep checks
+        if: inputs.shell != 'pwsh'
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
+        run: ${{ inputs.nightly-command }}
+      - name: Nightly deep checks (pwsh)
+        if: inputs.shell == 'pwsh'
+        shell: pwsh
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
+        run: ${{ inputs.nightly-command }}
+      - name: Upload JUnit XML
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-nightly
+          path: ${{ runner.temp }}/junit.xml
+          if-no-files-found: warn
+      - name: Job summary
+        if: always()
+        uses: ./.ci-workflows/actions/job-summary
+        with:
+          title: nightly
+          status: ${{ job.status }}
+
+  ci-summary:
+    name: ci-summary
+    if: always()
+    needs: [nightly]
+    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+      - name: Download JUnit artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: junit-*
+          path: junit-artifacts
+      - name: Write ci-summary.json
+        uses: ./.ci-workflows/actions/ci-summary
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          junit-dir: junit-artifacts
+          output-path: ci-summary.json
+      - name: Upload ci-summary.json
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-summary
+          path: ci-summary.json
+          if-no-files-found: error

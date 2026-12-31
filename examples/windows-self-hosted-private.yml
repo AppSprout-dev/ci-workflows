@@ -1,0 +1,27 @@
+# Caller for a private Windows repository on a self-hosted runner.
+# Example labels for a private Windows self-hosted runner.
+# Copy to .github/workflows/fast-gate.yml in the caller repo.
+name: fast-gate
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  packages: read
+  pull-requests: read
+
+jobs:
+  ci:
+    uses: AppSprout-dev/ci-workflows/.github/workflows/fast-gate.yml@v0
+    with:
+      runs-on: '["self-hosted","Windows","X64","my-windows-runner"]'
+      lint-command: dotnet format --verify-no-changes
+      # Requires the JunitXml.TestLogger package in the test project.
+      test-command: dotnet test -c Release --logger "junit;LogFilePath=$env:CI_JUNIT_PATH"
+      build-command: dotnet build -c Release
+      toolchains: dotnet
+      shell: pwsh

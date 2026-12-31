@@ -1,0 +1,79 @@
+name: validate-inputs
+description: >
+  Fail closed on unknown workflow and action inputs. Empty optional values keep
+  their documented defaults. A runs-on label that matches no runner can still
+  leave the job queued; this check only requires a non-empty JSON array of
+  non-empty strings.
+author: AppSprout-dev
+inputs:
+  shell:
+    description: bash or pwsh. Empty is treated as bash.
+    required: false
+    default: ""
+  toolchains:
+    description: Comma-separated exact names (rust, python-uv, node, dotnet). Empty means none.
+    required: false
+    default: ""
+  runs-on:
+    description: JSON array of runner labels. Empty uses the workflow default.
+    required: false
+    default: ""
+  fail-closed:
+    description: Optional boolean. Empty is false.
+    required: false
+    default: ""
+  require-all-needs:
+    description: Optional boolean. Empty is false.
+    required: false
+    default: ""
+  rust:
+    description: Optional runner-env boolean.
+    required: false
+    default: ""
+  python-uv:
+    description: Optional runner-env boolean.
+    required: false
+    default: ""
+  node:
+    description: Optional runner-env boolean.
+    required: false
+    default: ""
+  dotnet:
+    description: Optional runner-env boolean.
+    required: false
+    default: ""
+  force-isolation:
+    description: Optional runner-env boolean.
+    required: false
+    default: ""
+  warmup:
+    description: Optional perf-gate warmup iterations. Empty uses 12.
+    required: false
+    default: ""
+  repeats:
+    description: Optional perf-gate repeats. Empty uses 200.
+    required: false
+    default: ""
+  check-shell:
+    description: When true, validate shell even if empty (defaults to bash).
+    required: false
+    default: "false"
+  check-toolchains:
+    description: When true, validate toolchains, including the empty default.
+    required: false
+    default: "false"
+  check-runs-on:
+    description: When true, validate runs-on, including the empty default.
+    required: false
+    default: "false"
+  static-check:
+    description: off, enforce, or report. Empty is off.
+    required: false
+    default: ""
+  check-static-check:
+    description: When true, validate static-check, including the empty default.
+    required: false
+    default: "false"
+runs:
+  using: node24
+  main: dist/index.js

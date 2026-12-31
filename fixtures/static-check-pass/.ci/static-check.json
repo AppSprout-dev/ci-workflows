@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "languages": {
+    "python": {
+      "typecheck": { "tool": "ty", "version": "1.5.0", "args": ["check"] },
+      "lint": { "tool": "ruff", "version": "0.17.8", "args": ["check"] }
+    }
+  },
+  "scope": "all"
+}

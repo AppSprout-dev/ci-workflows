@@ -1,0 +1,7 @@
+{
+  "language": "javascript",
+  "needs_dependencies": true,
+  "typecheck": { "tool": "tsc", "args": ["--noEmit"] },
+  "lint": { "tool": "ast-grep", "version": "0.51.4" },
+  "rules": []
+}

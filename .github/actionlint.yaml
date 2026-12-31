@@ -1,0 +1,6 @@
+# actionlint 1.7.12 does not yet know GitHub's documented job.workflow_*
+# identity fields. Those properties are valid on github.com.
+paths:
+  .github/workflows/*.{yml,yaml}:
+    ignore:
+      - 'property "workflow_(repository|sha|ref|file_path)" is not defined'

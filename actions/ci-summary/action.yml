@@ -1,0 +1,43 @@
+name: ci-summary
+description: Build ci-summary.json from job results and JUnit files and write the step summary.
+author: AppSprout-dev
+inputs:
+  needs-json:
+    description: toJSON(needs) covering the jobs to summarize.
+    required: true
+  junit-dir:
+    description: Directory of downloaded JUnit XML artifacts.
+    required: false
+    default: junit-artifacts
+  log-dir:
+    description: Optional directory of job log excerpts.
+    required: false
+    default: job-logs
+  output-path:
+    description: Path to write ci-summary.json.
+    required: false
+    default: ci-summary.json
+  github-token:
+    description: >
+      Token used to read the current run's jobs API so failed_jobs[].step can
+      be filled. Needs actions: read. Empty skips the API and leaves step null.
+    required: false
+    default: ""
+  static-check-json:
+    description: Optional static-check.json used to fill schema 1.1.0 finding locations.
+    required: false
+    default: ""
+  jobs-json:
+    description: >
+      Optional jobs API payload for tests. When empty, the action fetches
+      /repos/{repo}/actions/runs/{run_id}/jobs if github-token is set.
+    required: false
+    default: ""
+outputs:
+  conclusion:
+    description: success, failure, or cancelled.
+  summary-path:
+    description: Path of the written JSON file.
+runs:
+  using: node24
+  main: dist/index.js

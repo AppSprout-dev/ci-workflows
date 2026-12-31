@@ -1,0 +1,27 @@
+# Caller that keeps its own workflow. Run static-check after toolchains and
+# project dependencies are installed, before the slow jobs.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  static-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: AppSprout-dev/ci-workflows/actions/static-check@v0
+        with:
+          config: .ci/static-check.json
+          mode: enforce
+          base-sha: ${{ github.event.pull_request.base.sha || github.event.before }}
+          github-token: ${{ github.token }}

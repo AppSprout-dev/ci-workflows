@@ -1,0 +1,41 @@
+name: perf-gate
+description: Repeat a perf command, normalize against a same-run reference workload, and fail with the numbers.
+author: AppSprout-dev
+inputs:
+  perf-command:
+    description: Command that prints a number or JSON with median_ms.
+    required: true
+  reference-command:
+    description: Same-run reference workload command that prints a number.
+    required: true
+  repeats:
+    description: Timed repeats after warmup.
+    required: false
+    default: "200"
+  warmup:
+    description: Warmup iterations.
+    required: false
+    default: "12"
+  shell:
+    description: bash or pwsh.
+    required: false
+    default: bash
+  max-median-ms:
+    description: Optional hard median limit in milliseconds.
+    required: false
+    default: ""
+  max-ratio:
+    description: Optional hard limit on median / reference.
+    required: false
+    default: ""
+  working-directory:
+    description: Directory in which to run the commands.
+    required: false
+    default: "."
+  report-path:
+    description: Optional path to write the JSON report.
+    required: false
+    default: ""
+runs:
+  using: node24
+  main: dist/index.js

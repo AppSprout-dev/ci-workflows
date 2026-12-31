@@ -1,0 +1,18 @@
+name: path-filters
+description: Convert JSON path lists into dorny/paths-filter YAML.
+author: AppSprout-dev
+inputs:
+  force-full-ci-paths:
+    description: JSON array of globs that force full CI.
+    required: false
+    default: '[".github/**","**/*.lock","**/package-lock.json","**/Cargo.toml","**/package.json","**/pyproject.toml","**/*.csproj","**/*.sln"]'
+  docs-paths:
+    description: JSON array of globs treated as documentation.
+    required: false
+    default: '["**/*.md","docs/**","LICENSE","LICENSE.*",".gitignore"]'
+outputs:
+  filters:
+    description: YAML filters document for dorny/paths-filter.
+runs:
+  using: node24
+  main: dist/index.js

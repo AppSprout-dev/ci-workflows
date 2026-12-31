@@ -1,0 +1,581 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install actionlint and shellcheck
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            | tar -xz actionlint
+          sudo mv actionlint /usr/local/bin/actionlint
+      - name: actionlint
+        run: actionlint -color
+      - name: shellcheck
+        run: shellcheck -x actions/runner-env/setup.sh test/runner-env.sh test/runner-env-rustup-proxies.sh test/runner-env-dotnet-guards.sh
+      - name: Install PowerShell and PSScriptAnalyzer
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          curl -fsSL "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/packages-microsoft-prod.deb" -o /tmp/packages-microsoft-prod.deb
+          sudo dpkg -i /tmp/packages-microsoft-prod.deb
+          sudo apt-get update
+          sudo apt-get install -y powershell
+          pwsh -NoProfile -File tools/psscriptanalyzer.ps1
+      - name: Node tests and dist check
+        run: |
+          set -euo pipefail
+          npm ci
+          npm test
+          npm run typecheck
+          npm run bundle:check
+
+  runner-env-linux:
+    name: runner-env-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run runner-env twice and prove the second run is warm
+        run: bash test/runner-env.sh
+      - name: Stubbed rustup proxies stay usable or fall back onto PATH
+        run: bash test/runner-env-rustup-proxies.sh
+      - name: Existing, second-call, and non-.NET jobs keep working
+        run: bash test/runner-env-dotnet-guards.sh
+
+  runner-env-windows:
+    name: runner-env-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run pwsh runner-env twice and prove the second run is warm
+        shell: pwsh
+        run: pwsh -NoProfile -File test/runner-env.ps1
+      - name: Stubbed rustup proxies stay usable or fall back onto PATH
+        shell: pwsh
+        run: pwsh -NoProfile -File test/runner-env-rustup-proxies.ps1
+      - name: Existing, second-call, and non-.NET jobs keep working
+        shell: pwsh
+        run: pwsh -NoProfile -File test/runner-env-dotnet-guards.ps1
+      - name: PSScriptAnalyzer on Windows
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $results = @()
+          foreach ($path in @(
+              'actions/runner-env/setup.ps1',
+              'test/runner-env.ps1',
+              'test/runner-env-windows-powershell.ps1',
+              'test/runner-env-keep-dotnet.ps1',
+              'test/runner-env-rustup-proxies.ps1',
+              'test/runner-env-dotnet-guards.ps1'
+            )) {
+            $results += Invoke-ScriptAnalyzer -Path $path -Severity Error
+          }
+          if ($results) { $results | Format-Table -AutoSize; exit 1 }
+
+  runner-env-windows-powershell:
+    name: runner-env-windows-powershell
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Remove pwsh from PATH and prove Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $filtered = @()
+          foreach ($part in ($env:PATH -split ';')) {
+            if ([string]::IsNullOrWhiteSpace($part)) { continue }
+            if ($part -match '(?i)[\\/]PowerShell[\\/]7') { continue }
+            if ($part -match '(?i)pwsh') { continue }
+            $filtered += $part
+          }
+          $env:PATH = ($filtered -join ';')
+          Write-Output ("PATH={0}" -f $env:PATH)
+          if ($PSVersionTable.PSVersion.Major -ne 5) {
+            throw ("expected Windows PowerShell 5.1, got {0}" -f $PSVersionTable.PSVersion)
+          }
+          $pwshCmd = Get-Command -Name pwsh -ErrorAction SilentlyContinue
+          if ($null -ne $pwshCmd) {
+            throw ("pwsh is still available at {0}" -f $pwshCmd.Source)
+          }
+          Write-Output ("using {0} with pwsh absent" -f $PSVersionTable.PSVersion)
+      - name: Run runner-env under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $filtered = @()
+          foreach ($part in ($env:PATH -split ';')) {
+            if ([string]::IsNullOrWhiteSpace($part)) { continue }
+            if ($part -match '(?i)[\\/]PowerShell[\\/]7') { continue }
+            if ($part -match '(?i)pwsh') { continue }
+            $filtered += $part
+          }
+          $env:PATH = ($filtered -join ';')
+          if (Get-Command -Name pwsh -ErrorAction SilentlyContinue) {
+            throw 'pwsh returned to PATH before the 5.1 runner-env test'
+          }
+          & powershell.exe -NoProfile -File test/runner-env-windows-powershell.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Dispatch setup.ps1 the same way the composite action does
+        shell: powershell
+        run: |
+          $filtered = @()
+          foreach ($part in ($env:PATH -split ';')) {
+            if ([string]::IsNullOrWhiteSpace($part)) { continue }
+            if ($part -match '(?i)[\\/]PowerShell[\\/]7') { continue }
+            if ($part -match '(?i)pwsh') { continue }
+            $filtered += $part
+          }
+          $env:PATH = ($filtered -join ';')
+          $pwshCmd = Get-Command -Name pwsh -ErrorAction SilentlyContinue
+          if ($null -ne $pwshCmd) {
+            throw ("pwsh is still available at {0}" -f $pwshCmd.Source)
+          }
+          $setup = Join-Path (Get-Location) 'actions/runner-env/setup.ps1'
+          $env:RUNNER_NAME = 'windows-ps51-action'
+          $env:RUNNER_ENVIRONMENT = 'self-hosted'
+          $env:INPUT_RUST = 'false'
+          $env:INPUT_PYTHON_UV = 'false'
+          $env:INPUT_NODE = 'false'
+          $env:INPUT_DOTNET = 'true'
+          $env:INPUT_FORCE_ISOLATION = 'true'
+          $env:INPUT_CACHE_ROOT = Join-Path $env:RUNNER_TEMP 'runner-env-ps51-action'
+          $env:INPUT_PYTHON_VERSION = '3.12'
+          $env:INPUT_RUST_COMPONENTS = ''
+          $env:INPUT_DOTNET_CHANNEL = '8.0'
+          $env:GITHUB_OUTPUT = Join-Path $env:RUNNER_TEMP 'runner-env-ps51-action.out'
+          $env:GITHUB_ENV = Join-Path $env:RUNNER_TEMP 'runner-env-ps51-action.env'
+          $env:GITHUB_PATH = Join-Path $env:RUNNER_TEMP 'runner-env-ps51-action.path'
+          Set-Content -LiteralPath $env:GITHUB_OUTPUT -Value '' -Encoding ascii
+          Write-Output 'runner-env: pwsh not found; using Windows PowerShell'
+          & $setup
+          if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw
+          if ($out -notmatch 'isolated=true') { throw "composite-style 5.1 dispatch failed: $out" }
+
+  runner-env-windows-keep-dotnet:
+    name: runner-env-windows-keep-dotnet
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Record the existing SDK
+        shell: powershell
+        run: |
+          $cmd = Get-Command -Name dotnet -ErrorAction Stop
+          Write-Output ("before source={0}" -f $cmd.Source)
+          Write-Output ("before version={0}" -f (& dotnet --version))
+      - name: runner-env must reuse the existing SDK
+        id: runner_env
+        uses: ./actions/runner-env
+        with:
+          dotnet: "true"
+          dotnet-channel: "8.0"
+          force-isolation: "true"
+          cache-root: ${{ runner.temp }}/runner-env-keep-dotnet-cache
+      - name: Composite action skipped the SDK install
+        shell: powershell
+        run: |
+          if ('${{ steps.runner_env.outputs.installs_skipped }}' -ne 'true') {
+            throw 'runner-env installed a toolchain even though dotnet was already on PATH'
+          }
+          if ('${{ steps.runner_env.outputs.dotnet_ready }}' -ne 'true') {
+            throw 'dotnet_ready was not true'
+          }
+          $cache = '${{ runner.temp }}/runner-env-keep-dotnet-cache'
+          $isolated = @(Get-ChildItem -LiteralPath $cache -Filter 'dotnet.exe' -Recurse -ErrorAction SilentlyContinue)
+          if ($isolated.Count -gt 0) {
+            throw ("isolated SDK exists at {0}" -f $isolated[0].FullName)
+          }
+      - name: Existing dotnet was not replaced
+        shell: powershell
+        run: powershell.exe -NoProfile -File test/runner-env-keep-dotnet.ps1
+
+  gate-and-guard:
+    name: gate-and-guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install test dependencies
+        run: npm ci
+      - name: ci-gate fails when a needed job fails
+        run: npm test
+      - name: paid-gpu guard denies anything other than APPROVED
+        env:
+          INPUT_CONFIRM-PAID-RUN: DENIED
+        run: |
+          set -euo pipefail
+          if node actions/paid-guard/src/index.js; then
+            echo "paid-guard accepted DENIED" >&2
+            exit 1
+          fi
+          echo "paid-guard correctly denied DENIED"
+      - name: paid-gpu guard accepts APPROVED
+        env:
+          INPUT_CONFIRM-PAID-RUN: APPROVED
+        run: node actions/paid-guard/src/index.js
+      - name: ci-gate fail-closed passes when every required job succeeded
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"build":{"result":"success"},"check-a":{"result":"success"},"check-b":{"result":"success"}}
+          INPUT_REQUIRED-JOBS: build,check-a,check-b
+          INPUT_FAIL-CLOSED: "true"
+        run: node actions/ci-gate/src/index.js
+      - name: ci-gate fail-closed fails when a required job fails
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"build":{"result":"failure"},"check-a":{"result":"success"}}
+          INPUT_REQUIRED-JOBS: build,check-a
+          INPUT_FAIL-CLOSED: "true"
+        run: |
+          set -euo pipefail
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate fail-closed accepted a failed required job" >&2
+            exit 1
+          fi
+          echo "ci-gate fail-closed correctly rejected a failed required job"
+      - name: ci-gate fail-closed fails when a required job is skipped
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"build":{"result":"success"},"check-a":{"result":"skipped"}}
+          INPUT_REQUIRED-JOBS: build,check-a
+          INPUT_FAIL-CLOSED: "true"
+        run: |
+          set -euo pipefail
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate fail-closed accepted a skipped required job" >&2
+            exit 1
+          fi
+          echo "ci-gate fail-closed correctly rejected a skipped required job"
+      - name: ci-gate fail-closed fails when a required job is cancelled
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"build":{"result":"success"},"check-a":{"result":"cancelled"}}
+          INPUT_REQUIRED-JOBS: build,check-a
+          INPUT_FAIL-CLOSED: "true"
+        run: |
+          set -euo pipefail
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate fail-closed accepted a cancelled required job" >&2
+            exit 1
+          fi
+          echo "ci-gate fail-closed correctly rejected a cancelled required job"
+
+  fast-gate-self-test:
+    name: fast-gate-self-test
+    uses: ./.github/workflows/fast-gate.yml
+    with:
+      runs-on: '["ubuntu-latest"]'
+      lint-command: python3 -m py_compile hello.py run_tests.py
+      test-command: python3 run_tests.py
+      build-command: python3 -c "import hello"
+      docs-command: test -f README.md
+      working-directory: fixtures/tiny-project
+      timeout-minutes: 15
+
+  mixed-self-test-ran-heavy:
+    name: mixed-self-test-ran-heavy
+    needs: fast-gate-self-test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Mixed change ran lint, test, and build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node test/assert-mixed-self-test.js
+      - name: Default static-check off leaves changes unchanged
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node test/assert-static-check-self-test.js off
+
+  static-check-pass-self-test:
+    name: static-check-pass-self-test
+    needs: fast-gate-self-test
+    if: always()
+    uses: ./.github/workflows/fast-gate.yml
+    with:
+      runs-on: '["ubuntu-latest"]'
+      lint-command: python3 -m py_compile app.py
+      test-command: python3 -c "import app"
+      build-command: python3 -c "import app"
+      docs-command: test -f app.py
+      working-directory: fixtures/static-check-pass
+      static-check: enforce
+      timeout-minutes: 15
+
+  static-check-pass-ran-heavy:
+    name: static-check-pass-ran-heavy
+    needs: static-check-pass-self-test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Passing static-check still ran lint, test, and build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node test/assert-static-check-self-test.js pass
+
+  build-before-test-self-test:
+    name: build-before-test-self-test
+    needs: static-check-pass-self-test
+    if: always()
+    uses: ./.github/workflows/fast-gate.yml
+    with:
+      runs-on: '["ubuntu-latest"]'
+      lint-command: python3 -m py_compile hello.py run_tests.py
+      test-command: python3 run_tests.py
+      build-command: python3 -c "import hello"
+      docs-command: test -f README.md
+      working-directory: fixtures/tiny-project
+      build-before-test: true
+      shadow-reuse: true
+      timeout-minutes: 15
+
+  build-before-test-ran:
+    name: build-before-test-ran
+    needs: build-before-test-self-test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: build-before-test ran test-after-build and recorded a shadow prediction
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node test/assert-build-before-test-self-test.js
+
+  history-self-test:
+    name: history-self-test
+    needs: build-before-test-self-test
+    if: always()
+    uses: ./.github/workflows/fast-gate.yml
+    with:
+      runs-on: '["ubuntu-latest"]'
+      lint-command: test "$(git -C "${GITHUB_WORKSPACE}" rev-parse --is-shallow-repository)" = false && python3 -m py_compile app.py
+      test-command: test "$(git -C "${GITHUB_WORKSPACE}" rev-parse --is-shallow-repository)" = false && python3 -c "import app"
+      build-command: test "$(git -C "${GITHUB_WORKSPACE}" rev-parse --is-shallow-repository)" = false && python3 -c "import app"
+      docs-command: test -f app.py
+      working-directory: fixtures/static-check-pass
+      static-check: enforce
+      shadow-reuse: true
+      timeout-minutes: 15
+
+  history-self-test-ran:
+    name: history-self-test-ran
+    needs: [history-self-test, existing-baseline-self-test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: static-check and shadow-reuse jobs kept full history
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node test/assert-history-self-test.js
+
+  existing-baseline-self-test:
+    name: existing-baseline-self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies
+        run: npm ci
+      - name: Existing baseline passes with full history and fails closed when shallow
+        run: node test/existing-baseline-self-test.js
+      - name: Shadow reuse predicts would-reuse when the base commit is present
+        run: node test/shadow-reuse-prediction-self-test.js
+
+  static-check-fail-self-test:
+    name: static-check-fail-self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Failing check is a failure, never a pass
+        env:
+          INPUT_WORKING-DIRECTORY: fixtures/static-check-fail
+          INPUT_CONFIG: .ci/static-check.json
+          INPUT_MODE: enforce
+          INPUT_STAGE: fast
+          INPUT_SCOPE: all
+        run: |
+          set -euo pipefail
+          if node actions/static-check/dist/index.js; then
+            echo "static-check accepted a type error" >&2
+            exit 1
+          fi
+          node -e 'const report=require("./fixtures/static-check-fail/static-check.json"); if(report.result!=="fail"){console.error(report); process.exit(1)}'
+          echo "static-check correctly failed the type error"
+      - name: ci-gate fails when changes failed after static-check
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"failure","outputs":{"run_heavy":"true","docs_only":"false","static_check":"fail"}},"docs":{"result":"skipped"},"lint":{"result":"skipped"},"test":{"result":"skipped"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: "build"
+        run: |
+          set -euo pipefail
+          cd "${GITHUB_WORKSPACE}"
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted a static-check failure" >&2
+            exit 1
+          fi
+          echo "ci-gate correctly failed after static-check"
+
+  static-check-docs-only-skip:
+    name: static-check-docs-only-skip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Docs-only records skipped-docs-only and does not run tools
+        env:
+          INPUT_SKIP-RESULT: skipped-docs-only
+        run: |
+          set -euo pipefail
+          node actions/static-check/dist/index.js | tee /tmp/static-check-skip.log
+          grep -q "static-check: skipped-docs-only" /tmp/static-check-skip.log
+          echo "docs-only skip recorded"
+
+  docs-only-self-test:
+    name: docs-only-self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build path filters
+        id: filters
+        uses: ./actions/path-filters
+      - name: Prepare a README-only history
+        id: docs_history
+        run: bash test/prepare-path-history.sh docs-only .path-filter-self-test/docs-only >> "$GITHUB_OUTPUT"
+      - name: Match the README-only change
+        id: docs_match
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          token: ""
+          base: ${{ steps.docs_history.outputs.base }}
+          ref: ${{ steps.docs_history.outputs.ref }}
+          working-directory: .path-filter-self-test/docs-only
+          filters: ${{ steps.filters.outputs.filters }}
+          predicate-quantifier: some-with-excludes
+      - name: Decide the README-only change
+        id: docs_decide
+        uses: ./actions/path-decide
+        with:
+          event-name: pull_request
+          code-changed: ${{ steps.docs_match.outputs.code }}
+          docs-changed: ${{ steps.docs_match.outputs.docs }}
+          other-changed: ${{ steps.docs_match.outputs.other }}
+      - name: README-only change is docs-only
+        env:
+          RUN_HEAVY: ${{ steps.docs_decide.outputs.run_heavy }}
+          DOCS_ONLY: ${{ steps.docs_decide.outputs.docs_only }}
+        run: node test/assert-path-decision.js false true
+      - name: ci-gate passes when docs-only skips lint, test, and build
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"false","docs_only":"true"}},"docs":{"result":"success"},"lint":{"result":"skipped"},"test":{"result":"skipped"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: "build"
+        run: node actions/ci-gate/src/index.js
+      - name: Prepare a mixed history
+        id: mixed_history
+        run: bash test/prepare-path-history.sh mixed .path-filter-self-test/mixed >> "$GITHUB_OUTPUT"
+      - name: Match the mixed change
+        id: mixed_match
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          token: ""
+          base: ${{ steps.mixed_history.outputs.base }}
+          ref: ${{ steps.mixed_history.outputs.ref }}
+          working-directory: .path-filter-self-test/mixed
+          filters: ${{ steps.filters.outputs.filters }}
+          predicate-quantifier: some-with-excludes
+      - name: Decide the mixed change
+        id: mixed_decide
+        uses: ./actions/path-decide
+        with:
+          event-name: pull_request
+          code-changed: ${{ steps.mixed_match.outputs.code }}
+          docs-changed: ${{ steps.mixed_match.outputs.docs }}
+          other-changed: ${{ steps.mixed_match.outputs.other }}
+      - name: Mixed change runs full CI
+        env:
+          RUN_HEAVY: ${{ steps.mixed_decide.outputs.run_heavy }}
+          DOCS_ONLY: ${{ steps.mixed_decide.outputs.docs_only }}
+        run: node test/assert-path-decision.js true false
+      - name: ci-gate fails when a mixed change skips lint, test, and build
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"skipped"},"test":{"result":"skipped"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: "build"
+        run: |
+          set -euo pipefail
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted skipped heavy jobs on a mixed change" >&2
+            exit 1
+          fi
+          echo "ci-gate correctly rejected skipped heavy jobs on a mixed change"
+
+  static-check-linux:
+    name: static-check-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies
+        run: npm ci
+      - name: Language fixtures, baseline ratchet, and CLI
+        run: node --test test/static-check.test.js
+      - name: Bundled CLI runs from a fresh directory
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          printf 'x = 1\n' > "$dir/app.py"
+          mkdir -p "$dir/.ci"
+          printf '%s\n' '{"version":1,"languages":{"python":{"typecheck":null,"lint":{"tool":"ruff","args":["check"]}}},"scope":"all"}' > "$dir/.ci/static-check.json"
+          node actions/static-check/dist/cli.js --working-directory "$dir" --scope all
+      - name: npx fetches the package from Git
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          printf 'x = 1\n' > "$dir/app.py"
+          mkdir -p "$dir/.ci"
+          printf '%s\n' '{"version":1,"languages":{"python":{"typecheck":null,"lint":{"tool":"ruff","args":["check"]}}},"scope":"all"}' > "$dir/.ci/static-check.json"
+          sha="${{ github.event.pull_request.head.sha || github.sha }}"
+          (cd "$dir" && npx -y "github:AppSprout-dev/ci-workflows#${sha}" --working-directory "$dir" --scope all)
+
+  static-check-windows:
+    name: static-check-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies
+        run: npm ci
+      - name: Language fixtures, baseline ratchet, and CLI
+        run: node --test test/static-check.test.js
+      - name: Bundled CLI runs from a fresh directory
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'static-check-cli'
+          New-Item -ItemType Directory -Force -Path (Join-Path $dir '.ci') | Out-Null
+          Set-Content -LiteralPath (Join-Path $dir 'app.py') -Value 'x = 1'
+          Set-Content -LiteralPath (Join-Path $dir '.ci/static-check.json') -Value '{"version":1,"languages":{"python":{"typecheck":null,"lint":{"tool":"ruff","args":["check"]}}},"scope":"all"}'
+          node actions/static-check/dist/cli.js --working-directory $dir --scope all
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
