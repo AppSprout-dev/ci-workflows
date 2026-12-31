@@ -10,6 +10,7 @@ const {
   parseTrueFalse,
   parseNonNegativeInt,
   parsePositiveInt,
+  parseZeroWorkGuard,
 } = require("../lib/validate");
 
 describe("input validation", () => {
@@ -67,6 +68,13 @@ describe("input validation", () => {
     assert.throws(() => parseNonNegativeInt("nope", "warmup", 12), /warmup must be an integer >= 0/);
     assert.throws(() => parseNonNegativeInt("-1", "warmup", 12), /warmup must be an integer >= 0/);
     assert.throws(() => parseNonNegativeInt("1.5", "warmup", 12), /warmup must be an integer >= 0/);
+  });
+
+  it("accepts only off, report, or enforce for zero-work-guard", () => {
+    assert.equal(parseZeroWorkGuard(""), "off");
+    assert.equal(parseZeroWorkGuard("report"), "report");
+    assert.equal(parseZeroWorkGuard("enforce"), "enforce");
+    assert.throws(() => parseZeroWorkGuard("on"), /zero-work-guard must be off, enforce, or report/);
   });
 
   it("keeps repeats as an integer of 1 or more", () => {

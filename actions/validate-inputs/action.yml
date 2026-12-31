@@ -74,6 +74,14 @@ inputs:
     description: When true, validate static-check, including the empty default.
     required: false
     default: "false"
+  zero-work-guard:
+    description: off, enforce, or report. Empty is off.
+    required: false
+    default: ""
+  check-zero-work-guard:
+    description: When true, validate zero-work-guard, including the empty default.
+    required: false
+    default: "false"
 runs:
   using: node24
   main: dist/index.js

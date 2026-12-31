@@ -264,6 +264,26 @@ jobs:
             exit 1
           fi
           echo "ci-gate fail-closed correctly rejected a skipped required job"
+      - name: ci-gate zero-work enforce fails a zero-test success
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"success"},"build":{"result":"success"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: "build"
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/work-count-artifacts/work-count-test
+          printf '%s\n' '{"format_version":1,"job":"test","kind":"tests","source":"junit","executed":0,"skipped":0,"failed":0,"files_checked":null,"status":"counted"}' \
+            > /tmp/work-count-artifacts/work-count-test/work-count-test.json
+          export INPUT_WORK-COUNT-DIR=/tmp/work-count-artifacts
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted a zero-test job under enforce" >&2
+            exit 1
+          fi
+          echo "ci-gate correctly failed a zero-test job under enforce"
       - name: ci-gate fail-closed fails when a required job is cancelled
         env:
           INPUT_NEEDS-JSON: >-
