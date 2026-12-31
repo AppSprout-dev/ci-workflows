@@ -33,7 +33,7 @@ inputs:
     required: false
     default: ""
   caller-path:
-    description: Path the caller may write {"executed": N} to. Empty uses CI_WORK_COUNT_PATH.
+    description: Path the caller may write a JSON executed count to. Empty uses CI_WORK_COUNT_PATH.
     required: false
     default: ""
   output-path:

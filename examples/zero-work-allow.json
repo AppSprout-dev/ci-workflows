@@ -1,0 +1,9 @@
+{
+  "jobs": [
+    {
+      "job": "test",
+      "reason": "custom self-test reports its own count in a later release",
+      "expires": "2027-06-01"
+    }
+  ]
+}

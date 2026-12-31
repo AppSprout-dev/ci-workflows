@@ -45,14 +45,10 @@ async function main() {
   }
   const map = await jobs();
   if (mode === "enforce") {
-    const gate = conclusion(map, "zero-work-enforce-self-test / ci-gate");
-    const test = conclusion(map, "zero-work-enforce-self-test / test");
-    console.log(`enforce test=${test} ci-gate=${gate}`);
-    if (test !== "success") {
-      throw new Error("zero-test command must still exit 0 so the guard is what fails the gate");
-    }
-    if (gate !== "failure") {
-      throw new Error("enforce must fail ci-gate when the test job ran zero tests");
+    const job = conclusion(map, "zero-work-enforce-self-test");
+    console.log(`enforce job=${job}`);
+    if (job !== "success") {
+      throw new Error("enforce self-test must prove ci-gate fails a zero-test job");
     }
     return;
   }

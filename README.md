@@ -92,6 +92,22 @@ If a requested toolchain is already on `PATH` and still runs, `runner-env` reuse
 
 Every job writes a short step summary. Fast-gate uploads JUnit XML and one `ci-summary.json` artifact. The schema is in [docs/ci-summary-schema.md](docs/ci-summary-schema.md).
 
+## Zero-work guard
+
+A test command can exit 0 after running nothing. `zero-work-guard` on `fast-gate.yml` or `actions/ci-gate` makes that a counted result. The default is `off`, so moving `@v0` does not change a caller that leaves the input unset.
+
+When the guard is `report` or `enforce`, the test job deletes stale report files, sets `CI_JUNIT_PATH` and `CI_WORK_COUNT_PATH`, runs the caller command, then runs `actions/work-count`. ci-gate reads the uploaded count. Enforce fails a succeeded job that executed zero tests, wrote no readable report, or uploaded no count file. Report mode records the same findings and leaves the job result unchanged. A missing count is never treated as a pass when enforce is on.
+
+Write JUnit XML to `CI_JUNIT_PATH` when you can. A custom program can write `{"executed": N}` to `CI_WORK_COUNT_PATH`. A job that legitimately does no countable work can be left out of `zero-work-jobs`, or excused by a committed `.ci/zero-work-allow.json` entry with a reason and optional expiry. That entry shows in the gate log and in ci-summary as `opted-out`. An environment variable cannot excuse a job.
+
+Docs-only changes skip lint, test, and build on purpose. The guard records `not-applicable` and does not fail. This release counts tests only. A lint or static-check run that scanned zero files is future work.
+
+## Planted failures
+
+`.github/workflows/planted-failures.yml` copies the commit under test, runs the gate on an unchanged scratch copy, then applies one catalog plant at a time. The control must be green. Each plant must turn the gate red for the expected reason. A plant that stays green means the gate has a hole. The scratch copy has no remote, and the workflow token stays read-only.
+
+This repository runs that check on a schedule and on pull requests, on standard GitHub-hosted runners. Other repositories opt in with a catalog at `.ci/plants/catalog.json` and a caller workflow. `timeout-minutes` is required. Plants should use the fast gate only.
+
 ## How to roll out a change safely
 
 1. Open a pull request in this repository.
@@ -155,6 +171,9 @@ Path filtering uses [dorny/paths-filter](https://github.com/dorny/paths-filter),
 - [examples/paid-gpu.yml](examples/paid-gpu.yml)
 - [examples/static-check-fast-gate.yml](examples/static-check-fast-gate.yml)
 - [examples/static-check-standalone.yml](examples/static-check-standalone.yml)
+- [examples/zero-work-fast-gate.yml](examples/zero-work-fast-gate.yml)
+- [examples/zero-work-allow.json](examples/zero-work-allow.json)
+- [examples/planted-failures.yml](examples/planted-failures.yml)
 
 ## Developing this repository
 

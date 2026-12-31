@@ -657,16 +657,39 @@ jobs:
 
   zero-work-enforce-self-test:
     name: zero-work-enforce-self-test
-    continue-on-error: true
-    uses: ./.github/workflows/fast-gate.yml
-    with:
-      runs-on: '["ubuntu-latest"]'
-      lint-command: python3 -c "print('lint')"
-      test-command: python3 run_tests.py
-      docs-command: test -f README.md
-      working-directory: fixtures/zero-tests
-      zero-work-guard: enforce
-      timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Zero-test command still exits 0
+        working-directory: fixtures/zero-tests
+        env:
+          CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
+        run: python3 run_tests.py
+      - name: Count the empty run
+        uses: ./actions/work-count
+        with:
+          job: test
+          junit-path: ${{ runner.temp }}/junit.xml
+          output-path: ${{ runner.temp }}/work-count-test.json
+      - name: Enforce fails ci-gate for zero executed tests
+        env:
+          INPUT_NEEDS-JSON: >-
+            {"changes":{"result":"success","outputs":{"run_heavy":"true","docs_only":"false"}},"docs":{"result":"success"},"lint":{"result":"success"},"test":{"result":"success"},"build":{"result":"skipped"}}
+          INPUT_LINT-COMMAND: "lint"
+          INPUT_TEST-COMMAND: "test"
+          INPUT_BUILD-COMMAND: ""
+          INPUT_ZERO-WORK-GUARD: enforce
+          INPUT_ZERO-WORK-JOBS: test
+        run: |
+          set -euo pipefail
+          mkdir -p work-count-artifacts/work-count-test
+          cp "${RUNNER_TEMP}/work-count-test.json" work-count-artifacts/work-count-test/work-count-test.json
+          export INPUT_WORK-COUNT-DIR=work-count-artifacts
+          if node actions/ci-gate/src/index.js; then
+            echo "ci-gate accepted a zero-test job under enforce" >&2
+            exit 1
+          fi
+          echo "enforce correctly failed ci-gate for a zero-test job"
 
   zero-work-report-self-test:
     name: zero-work-report-self-test
@@ -738,6 +761,14 @@ jobs:
       - name: A gate that ignores failures makes the planted-failures run fail
         run: node test/assert-planted-failures-self-test.js
 
+  planted-failures-self-test:
+    name: planted-failures-self-test
+    uses: ./.github/workflows/planted-failures.yml
+    with:
+      catalog: plants/catalog.json
+      runs-on: '["ubuntu-latest"]'
+      timeout-minutes: 60
+
   ci-gate:
     name: ci-gate
     if: always()
@@ -762,13 +793,22 @@ jobs:
       - docs-only-self-test
       - static-check-linux
       - static-check-windows
+      - work-count-linux
+      - work-count-windows
+      - zero-work-enforce-self-test
+      - zero-work-report-self-test
+      - zero-work-off-self-test
+      - zero-work-allow-self-test
+      - zero-work-self-test-results
+      - planted-failures-broken-gate
+      - planted-failures-self-test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Require every CI job to succeed
         env:
           INPUT_NEEDS-JSON: ${{ toJSON(needs) }}
-          INPUT_REQUIRED-JOBS: lint,runner-env-linux,runner-env-windows,runner-env-windows-powershell,runner-env-windows-keep-dotnet,gate-and-guard,fast-gate-self-test,mixed-self-test-ran-heavy,static-check-pass-self-test,static-check-pass-ran-heavy,build-before-test-self-test,build-before-test-ran,history-self-test,history-self-test-ran,existing-baseline-self-test,static-check-fail-self-test,static-check-docs-only-skip,docs-only-self-test,static-check-linux,static-check-windows
+          INPUT_REQUIRED-JOBS: lint,runner-env-linux,runner-env-windows,runner-env-windows-powershell,runner-env-windows-keep-dotnet,gate-and-guard,fast-gate-self-test,mixed-self-test-ran-heavy,static-check-pass-self-test,static-check-pass-ran-heavy,build-before-test-self-test,build-before-test-ran,history-self-test,history-self-test-ran,existing-baseline-self-test,static-check-fail-self-test,static-check-docs-only-skip,docs-only-self-test,static-check-linux,static-check-windows,work-count-linux,work-count-windows,zero-work-enforce-self-test,zero-work-report-self-test,zero-work-off-self-test,zero-work-allow-self-test,zero-work-self-test-results,planted-failures-broken-gate,planted-failures-self-test
           INPUT_FAIL-CLOSED: "true"
           INPUT_REQUIRE-ALL-NEEDS: "true"
         run: node actions/ci-gate/src/index.js
