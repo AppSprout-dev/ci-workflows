@@ -730,6 +730,14 @@ jobs:
           node test/assert-zero-work-self-test.js off
           node test/assert-zero-work-self-test.js allow
 
+  planted-failures-broken-gate:
+    name: planted-failures-broken-gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: A gate that ignores failures makes the planted-failures run fail
+        run: node test/assert-planted-failures-self-test.js
+
   ci-gate:
     name: ci-gate
     if: always()

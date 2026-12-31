@@ -3,6 +3,11 @@ node_modules/
 junit-artifacts/
 job-logs/
 ci-summary.json
+junit.xml
+work-count-*.json
+planted-failures.json
+planted-failures-summary.md
+fixtures/repo-gate/static-pass/static-check.json
 .ci-cache/
 *.log
 __pycache__/

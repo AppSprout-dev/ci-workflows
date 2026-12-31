@@ -1,0 +1,114 @@
+{
+  "format_version": 1,
+  "gate": {
+    "command": "npm ci && node tools/repo-gate.js",
+    "shell": "bash",
+    "summary_path": "ci-summary.json"
+  },
+  "plants": [
+    {
+      "id": "zero-tests-renamed-folder",
+      "what": "Move the test folder so the test glob matches nothing",
+      "change": { "type": "rename", "from": "test", "to": "test-moved" },
+      "expect": { "gate": "red", "signal": { "rule": "zero-work" } },
+      "targets": "zero-work guard",
+      "source": "v0.3.0 design"
+    },
+    {
+      "id": "failing-assertion",
+      "what": "Flip one assertion in a known test",
+      "change": {
+        "type": "replace",
+        "file": "test/canary.test.js",
+        "find": "1 + 2, 3",
+        "replace": "1 + 2, 4",
+        "expect_matches": 1
+      },
+      "expect": { "gate": "red", "signal": { "test_id_contains": "adds" } },
+      "targets": "test job",
+      "source": "v0.3.0 design"
+    },
+    {
+      "id": "required-job-removed-from-needs",
+      "what": "Remove a required job from the ci-gate needs fixture",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/needs.json",
+        "find": "\"check-a\": { \"result\": \"success\" }",
+        "replace": "\"check-b\": { \"result\": \"success\" }",
+        "expect_matches": 1
+      },
+      "expect": { "gate": "red", "signal": { "rule": "require-all-needs" } },
+      "targets": "ci-gate require-all-needs",
+      "source": "v0.3.0 design"
+    },
+    {
+      "id": "fail-closed-misspelled",
+      "what": "Misspell fail-closed so input validation fails",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/fail-closed.txt",
+        "find": "true",
+        "replace": "ture",
+        "expect_matches": 1
+      },
+      "expect": { "gate": "red", "signal": { "rule": "input-validation" } },
+      "targets": "input validation",
+      "source": "v0.3.0 design"
+    },
+    {
+      "id": "path-decide-true-uppercase",
+      "what": "Set a path-decide flag to TRUE",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/path-flags.json",
+        "find": "\"codeChanged\": \"false\"",
+        "replace": "\"codeChanged\": \"TRUE\"",
+        "expect_matches": 1
+      },
+      "expect": { "gate": "red", "signal": { "rule": "path-decide" } },
+      "targets": "path-decide",
+      "source": "v0.3.0 design"
+    },
+    {
+      "id": "static-check-new-finding",
+      "what": "Introduce a static-check finding that is not in the baseline",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/static-pass/app.py",
+        "find": "return left + right",
+        "replace": "return left + right\n\nvalue: str = add(1, 2)",
+        "expect_matches": 1
+      },
+      "expect": { "gate": "red", "signal": { "job": "static-check" } },
+      "targets": "static-check",
+      "source": "v0.3.0 design"
+    },
+    {
+      "id": "baseline-grows-without-override",
+      "what": "Add a baseline file without an approved override",
+      "change": {
+        "type": "write",
+        "file": "fixtures/repo-gate/static-pass/.ci/static-check-baseline.json",
+        "contents": "{\n  \"version\": 1,\n  \"entries\": [\n    { \"rule\": \"invalid-assignment\", \"path\": \"app.py\", \"hash\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" }\n  ]\n}\n"
+      },
+      "expect": { "gate": "red", "signal": { "job": "static-check" } },
+      "targets": "static-check baseline",
+      "source": "v0.3.0 design"
+    },
+    {
+      "id": "paid-without-approved",
+      "what": "Dispatch a paid job without APPROVED",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/paid.json",
+        "find": "\"dispatch\": false",
+        "replace": "\"dispatch\": true",
+        "expect_matches": 1
+      },
+      "expect": { "gate": "red", "signal": { "rule": "paid-guard" } },
+      "targets": "paid-guard",
+      "source": "v0.3.0 design"
+    }
+  ]
+}

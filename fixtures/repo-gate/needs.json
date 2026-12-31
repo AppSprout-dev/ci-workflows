@@ -1,0 +1,9 @@
+{
+  "needs": {
+    "build": { "result": "success" },
+    "check-a": { "result": "success" }
+  },
+  "requiredJobs": ["build", "check-a"],
+  "failClosed": true,
+  "requireAllNeeds": true
+}
