@@ -115,6 +115,57 @@ describe("v0.4 fail-closed fixtures", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it("catches a fixture-only failure when conftest imports a helper from its package", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fail-closed-from-pkg-"));
+    copyDir(FIXTURE, dir);
+    fs.writeFileSync(path.join(dir, "pkg_a/helper.py"), "VALUE = 1\n");
+    fs.writeFileSync(
+      path.join(dir, "tests/conftest.py"),
+      "import pytest\nfrom pkg_a import helper\n\n@pytest.fixture\ndef shared():\n    return helper.VALUE\n",
+    );
+    fs.writeFileSync(
+      path.join(dir, "tests/test_a.py"),
+      "from pkg_a.helper import VALUE\n\ndef test_adds() -> None:\n    assert VALUE == 1\n",
+    );
+    fs.writeFileSync(
+      path.join(dir, "tests/test_b.py"),
+      "def test_subs(shared) -> None:\n    assert shared == 1\n",
+    );
+    git(dir, ["init", "-q", "-b", "main"]);
+    git(dir, ["config", "user.email", "ci@example.com"]);
+    git(dir, ["config", "user.name", "ci"]);
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "base"]);
+    const config = loadConfig(dir, ".ci/test-select.json");
+    writeMap(path.join(dir, ".ci/test-select-map.json"), buildMap(dir, config, {}));
+    const base = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(path.join(dir, "pkg_a/helper.py"), "VALUE = 2\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "break helper"]);
+    const decision = selectTests({
+      workdir: dir,
+      config,
+      map: readMap(path.join(dir, ".ci/test-select-map.json")),
+      eventName: "pull_request",
+      ref: "refs/pull/2/merge",
+      integrationBranch: "main",
+      baseSha: base,
+    });
+    if (decision.mode === "subset") {
+      assert.ok(decision.selected.includes("tests/test_b.py"));
+    } else {
+      assert.equal(decision.mode, "full");
+    }
+    const selected = decision.mode === "subset" ? decision.selected : [];
+    const pytest = spawnSync("python3", ["-m", "pytest", "-q", ...selected], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, PYTHONPATH: dir },
+    });
+    assert.notEqual(pytest.status, 0);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   it("catches a failure hidden behind a mixed docs change", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fail-closed-docs-"));
     copyDir(FIXTURE, dir);
