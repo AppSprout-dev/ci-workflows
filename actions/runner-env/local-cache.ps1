@@ -1,17 +1,150 @@
 # Persistent per-runner local cache helpers for Windows.
 # Compatible with Windows PowerShell 5.1 and PowerShell 7.
 
-function Get-CacheFileId {
-    param([string]$Path)
-    if (Test-Path -LiteralPath '/proc') {
-        $statOut = & stat -c '%d:%i' -- $Path 2>$null
-        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($statOut)) {
-            return [string]$statOut.Trim()
-        }
-        return $Path
+function Test-CacheUnix {
+    return ($env:OS -ne 'Windows_NT')
+}
+
+function ConvertTo-CacheProcessArgument {
+    param([string]$Value)
+    if ([string]::IsNullOrEmpty($Value)) { return '""' }
+    if ($Value -notmatch '[\s"]') { return $Value }
+    return '"' + ($Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+}
+
+function Invoke-CacheToolBytes {
+    param([string]$FileName, [string[]]$ArgumentList)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FileName
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $argListProp = $psi.GetType().GetProperty('ArgumentList')
+    if ($null -ne $argListProp) {
+        $list = $argListProp.GetValue($psi, $null)
+        foreach ($arg in $ArgumentList) { [void]$list.Add($arg) }
+    } else {
+        $quoted = foreach ($arg in $ArgumentList) { ConvertTo-CacheProcessArgument -Value $arg }
+        $psi.Arguments = [string]::Join(' ', $quoted)
     }
-    if (-not ('CiCacheFileId' -as [type])) {
-        Add-Type -TypeDefinition @'
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    $ms = New-Object System.IO.MemoryStream
+    $proc.StandardOutput.BaseStream.CopyTo($ms)
+    [void]$proc.StandardError.ReadToEnd()
+    $proc.WaitForExit()
+    return @{
+        ExitCode = $proc.ExitCode
+        Bytes = $ms.ToArray()
+    }
+}
+
+function Split-CacheNulRecords {
+    param([byte[]]$Bytes)
+    $records = New-Object System.Collections.Generic.List[string]
+    if ($null -eq $Bytes -or $Bytes.Length -eq 0) { return $records }
+    $start = 0
+    for ($i = 0; $i -le $Bytes.Length; $i++) {
+        if ($i -eq $Bytes.Length -or $Bytes[$i] -eq 0) {
+            if ($i -gt $start) {
+                $records.Add([System.Text.Encoding]::UTF8.GetString($Bytes, $start, $i - $start)) | Out-Null
+            }
+            $start = $i + 1
+        }
+    }
+    return $records
+}
+
+function ConvertFrom-CacheFindRecord {
+    param([string]$Record)
+    $sep = [char]0x1F
+    $first = $Record.IndexOf($sep)
+    if ($first -lt 1) { return $null }
+    $second = $Record.IndexOf($sep, $first + 1)
+    if ($second -lt 0) { return $null }
+    $third = $Record.IndexOf($sep, $second + 1)
+    if ($third -lt 0) { return $null }
+    $id = $Record.Substring(0, $first)
+    $sizeText = $Record.Substring($first + 1, $second - $first - 1)
+    $mtimeText = $Record.Substring($second + 1, $third - $second - 1)
+    $path = $Record.Substring($third + 1)
+    $mtime = 0.0
+    if (-not [double]::TryParse($mtimeText, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$mtime)) {
+        $mtime = 0.0
+    }
+    $length = [int64]0
+    if (-not [int64]::TryParse($sizeText, [ref]$length)) { return $null }
+    if ([string]::IsNullOrWhiteSpace($id) -or [string]::IsNullOrWhiteSpace($path)) { return $null }
+    return [pscustomobject]@{
+        Path = $path
+        Length = $length
+        Mtime = $mtime
+        Id = $id
+    }
+}
+
+function Get-UnixCacheFileRecords {
+    param([string]$Root)
+    $records = New-Object System.Collections.Generic.List[object]
+    # One find process for the whole tree. GNU find -printf is a single bulk
+    # metadata call. macOS find has no -printf, so the fallback is one find
+    # plus batched stat, never one process per file.
+    $gnu = $null
+    try {
+        $gnu = Invoke-CacheToolBytes -FileName 'find' -ArgumentList @(
+            $Root, '-type', 'f', '-printf', '%D:%i\037%s\037%T@\037%p\0'
+        )
+    } catch {
+        $gnu = $null
+    }
+    if ($null -ne $gnu -and $gnu.ExitCode -eq 0) {
+        foreach ($raw in (Split-CacheNulRecords -Bytes $gnu.Bytes)) {
+            $parsed = ConvertFrom-CacheFindRecord -Record $raw
+            if ($null -ne $parsed) { $records.Add($parsed) | Out-Null }
+        }
+        return $records
+    }
+    $listed = $null
+    try {
+        $listed = Invoke-CacheToolBytes -FileName 'find' -ArgumentList @($Root, '-type', 'f', '-print0')
+    } catch {
+        return $records
+    }
+    if ($null -eq $listed -or $listed.ExitCode -ne 0) { return $records }
+    $paths = @(Split-CacheNulRecords -Bytes $listed.Bytes)
+    if ($paths.Count -eq 0) { return $records }
+    $sep = [string][char]0x1F
+    $statFormat = '%d:%i' + $sep + '%z' + $sep + '%m' + $sep + '%N'
+    $statFlag = '-f'
+    if (Test-Path -LiteralPath '/proc') {
+        $statFormat = '%d:%i' + $sep + '%s' + $sep + '%Y' + $sep + '%n'
+        $statFlag = '-c'
+    }
+    $batchSize = 200
+    for ($offset = 0; $offset -lt $paths.Count; $offset += $batchSize) {
+        $take = [Math]::Min($batchSize, $paths.Count - $offset)
+        $batch = New-Object System.Collections.Generic.List[string]
+        $batch.Add($statFlag) | Out-Null
+        $batch.Add($statFormat) | Out-Null
+        $batch.Add('--') | Out-Null
+        for ($i = 0; $i -lt $take; $i++) { $batch.Add($paths[$offset + $i]) | Out-Null }
+        $statOut = Invoke-CacheToolBytes -FileName 'stat' -ArgumentList $batch.ToArray()
+        if ($statOut.ExitCode -ne 0) { continue }
+        $text = [System.Text.Encoding]::UTF8.GetString($statOut.Bytes)
+        foreach ($line in ($text -split "`n")) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            $parsed = ConvertFrom-CacheFindRecord -Record $line.TrimEnd("`r")
+            if ($null -ne $parsed) { $records.Add($parsed) | Out-Null }
+        }
+    }
+    return $records
+}
+
+function Initialize-WindowsCacheFileId {
+    if ('CiCacheFileId' -as [type]) { return }
+    Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class CiCacheFileId {
@@ -47,8 +180,14 @@ public static class CiCacheFileId {
     }
 }
 '@
-    }
+}
+
+function Get-WindowsCacheFileId {
+    param([string]$Path)
+    # In-process Win32 file index. No helper process. If the handle cannot be
+    # read, the path is the identity, so each hardlink is counted at full size.
     try {
+        Initialize-WindowsCacheFileId
         return [CiCacheFileId]::ReadId($Path)
     } catch {
         return $Path
@@ -59,28 +198,48 @@ function Get-CacheFileRecords {
     param([string]$Root)
     $records = New-Object System.Collections.Generic.List[object]
     if (-not (Test-Path -LiteralPath $Root)) { return $records }
+    if (Test-CacheUnix) {
+        return (Get-UnixCacheFileRecords -Root $Root)
+    }
     Get-ChildItem -LiteralPath $Root -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
         $records.Add([pscustomobject]@{
             Path = $_.FullName
             Length = [int64]$_.Length
             Mtime = $_.LastWriteTimeUtc
-            Id = Get-CacheFileId -Path $_.FullName
+            Id = Get-WindowsCacheFileId -Path $_.FullName
         }) | Out-Null
     }
     return $records
 }
 
+function Measure-CacheRecords {
+    param($Records)
+    $sum = [int64]0
+    $seen = @{}
+    foreach ($record in $Records) {
+        if ($seen.ContainsKey($record.Id)) { continue }
+        $seen[$record.Id] = $true
+        $sum += [int64]$record.Length
+    }
+    return $sum
+}
+
 function Get-CacheBytes {
     param([string]$Root)
     if (-not (Test-Path -LiteralPath $Root)) { return [int64]0 }
-    $sum = [int64]0
-    $seen = @{}
-    foreach ($record in (Get-CacheFileRecords -Root $Root)) {
-        if ($seen.ContainsKey($record.Id)) { continue }
-        $seen[$record.Id] = $true
-        $sum += $record.Length
+    if (Test-CacheUnix) {
+        try {
+            $du = Invoke-CacheToolBytes -FileName 'du' -ArgumentList @('-sb', $Root)
+            if ($du.ExitCode -eq 0) {
+                $text = [System.Text.Encoding]::UTF8.GetString($du.Bytes).Trim()
+                $first = ($text -split '\s+')[0]
+                $parsed = [int64]0
+                if ([int64]::TryParse($first, [ref]$parsed)) { return $parsed }
+            }
+        } catch {
+        }
     }
-    return $sum
+    return (Measure-CacheRecords -Records (Get-CacheFileRecords -Root $Root))
 }
 
 function Test-IsSharingViolation {
@@ -504,12 +663,13 @@ function Maintain-LocalCache {
             Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
-    $size = Get-CacheBytes $CacheRoot
+    $records = @(Get-CacheFileRecords -Root $CacheRoot)
+    $size = Measure-CacheRecords -Records $records
     if ($size -gt $maxBytes) {
         $remaining = [int64]$size
         $inodeLeft = @{}
         $inodeBytes = @{}
-        foreach ($record in (Get-CacheFileRecords -Root $CacheRoot)) {
+        foreach ($record in $records) {
             if ($inodeLeft.ContainsKey($record.Id)) {
                 $inodeLeft[$record.Id] = [int]$inodeLeft[$record.Id] + 1
             } else {
@@ -517,12 +677,18 @@ function Maintain-LocalCache {
                 $inodeBytes[$record.Id] = [int64]$record.Length
             }
         }
+        $prefixes = @(
+            ((Join-Path $CacheRoot 'uv-cache') + [IO.Path]::DirectorySeparatorChar),
+            ((Join-Path $CacheRoot 'pip') + [IO.Path]::DirectorySeparatorChar),
+            ((Join-Path $CacheRoot (Join-Path 'cargo' (Join-Path 'registry' 'src'))) + [IO.Path]::DirectorySeparatorChar)
+        )
         $candidates = New-Object System.Collections.Generic.List[object]
-        foreach ($rel in @('uv-cache', 'pip', 'cargo\registry\src')) {
-            $dir = Join-Path $CacheRoot $rel
-            if (-not (Test-Path -LiteralPath $dir)) { continue }
-            foreach ($record in (Get-CacheFileRecords -Root $dir)) {
-                $candidates.Add($record) | Out-Null
+        foreach ($record in $records) {
+            foreach ($prefix in $prefixes) {
+                if ($record.Path.StartsWith($prefix, [System.StringComparison]::Ordinal)) {
+                    $candidates.Add($record) | Out-Null
+                    break
+                }
             }
         }
         $candidates | Sort-Object Mtime | ForEach-Object {
