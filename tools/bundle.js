@@ -22,6 +22,7 @@ const ACTIONS = [
   "work-count",
   "test-select",
   "result-reuse",
+  "fleet-board-sync",
 ];
 
 /**

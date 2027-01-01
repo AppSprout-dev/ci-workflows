@@ -1,0 +1,71 @@
+name: fleet-board-sync
+
+on:
+  workflow_call:
+    inputs:
+      auto-add:
+        description: Add a newly opened or reopened issue or pull request when built-in auto-add is unavailable.
+        required: false
+        type: boolean
+        default: false
+      auto-add-skip:
+        description: JSON array of repository names already covered by built-in auto-add.
+        required: false
+        type: string
+        default: '["Petra","MeteorHunter","ci-workflows","Torquon-GB","GemHunter"]'
+      workstream-map:
+        description: JSON object or YAML mapping from repository name to Workstream option. Empty uses the default map.
+        required: false
+        type: string
+        default: ""
+      dry-run:
+        description: Print intended mutations without writing.
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      FLEET_PROJECT_TOKEN:
+        description: Organization token with Projects read/write and Issues plus Pull requests read.
+        required: true
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: fleet-board-sync-${{ github.repository }}-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require FLEET_PROJECT_TOKEN
+        env:
+          FLEET_PROJECT_TOKEN: ${{ secrets.FLEET_PROJECT_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FLEET_PROJECT_TOKEN}" ]; then
+            echo "::error::fleet-board-sync: FLEET_PROJECT_TOKEN is missing. Pass the organization secret FLEET_PROJECT_TOKEN to this workflow."
+            exit 1
+          fi
+      - name: Check out the public workflow repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            actions/fleet-board-sync
+      - name: Sync AppSprout Fleet from labels
+        uses: ./actions/fleet-board-sync
+        with:
+          token: ${{ secrets.FLEET_PROJECT_TOKEN }}
+          auto-add: ${{ inputs.auto-add }}
+          auto-add-skip: ${{ inputs.auto-add-skip }}
+          workstream-map: ${{ inputs.workstream-map }}
+          dry-run: ${{ inputs.dry-run }}
+          event-action: ${{ github.event.action }}

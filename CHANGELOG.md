@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add reusable workflow `fleet-board-sync.yml` and `actions/fleet-board-sync` so bots manage labels while AppSprout Fleet stays in sync. `hold` or `owner:jason` adds the item and sets Needs Jason to Yes; clearing both labels sets No. `owner:<bot>` sets Owner, creating a missing option when needed, and clears Owner when no `owner:` label remains. Workstream comes from a repository mapping. Field and option ids are resolved by name at runtime. The action never writes Status, never archives items, and never posts comments.
+- `auto-add` defaults to `false`. When true, `opened` and `reopened` add the item unless the repository is on the default skip list Petra, MeteorHunter, ci-workflows, Torquon-GB, and GemHunter. DinoHunter is the first auto-add caller.
+- Callers pass the organization secret `FLEET_PROJECT_TOKEN`. A missing token fails once with a clear error. `--dry-run` prints intended mutations without writing.
+
 ## 0.4.2
 
 Report mode for affected-test selection and result reuse, so a caller can collect evidence before enforce.
