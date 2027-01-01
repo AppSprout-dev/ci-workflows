@@ -42,6 +42,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y powershell
           pwsh -NoProfile -File tools/psscriptanalyzer.ps1
+      - name: Install pytest
+        run: python3 -m pip install --user pytest
       - name: Node tests and dist check
         run: |
           set -euo pipefail
@@ -217,6 +219,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install test dependencies
         run: npm ci
+      - name: Install pytest
+        run: python3 -m pip install --user pytest
       - name: ci-gate fails when a needed job fails
         run: npm test
       - name: paid-gpu guard denies anything other than APPROVED

@@ -201,6 +201,7 @@ Path filtering uses [dorny/paths-filter](https://github.com/dorny/paths-filter),
 
 ```bash
 npm ci
+python3 -m pip install --user pytest
 npm test
 npm run typecheck
 npm run bundle
