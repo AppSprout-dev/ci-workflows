@@ -17,6 +17,8 @@ const {
   parsePositiveInt,
   parseStaticCheck,
   parseZeroWorkGuard,
+  parseTestSelect,
+  parseResultReuse,
 } = __nccwpck_require__(844);
 const { errorMessage } = __nccwpck_require__(357);
 
@@ -71,6 +73,12 @@ async function run() {
   }
   if (core.getInput("zero-work-guard") || flag("check-zero-work-guard")) {
     checked.push(`zero-work-guard=${parseZeroWorkGuard(core.getInput("zero-work-guard"))}`);
+  }
+  if (core.getInput("test-select") || flag("check-test-select")) {
+    checked.push(`test-select=${parseTestSelect(core.getInput("test-select"))}`);
+  }
+  if (core.getInput("result-reuse") || flag("check-result-reuse")) {
+    checked.push(`result-reuse=${parseResultReuse(core.getInput("result-reuse"))}`);
   }
 
   core.info(`validate-inputs: ok (${checked.join("; ") || "nothing to check"})`);
@@ -472,6 +480,30 @@ function parseZeroWorkGuard(raw) {
   return text;
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseTestSelect(raw) {
+  const text = textOf(raw).trim() || "off";
+  if (text !== "off" && text !== "enforce") {
+    throw new Error(`test-select must be off or enforce; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseResultReuse(raw) {
+  const text = textOf(raw).trim() || "off";
+  if (text !== "off" && text !== "enforce") {
+    throw new Error(`result-reuse must be off or enforce; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
 module.exports = {
   TRUE_ALIASES,
   FALSE_ALIASES,
@@ -486,6 +518,8 @@ module.exports = {
   parsePositiveInt,
   parseStaticCheck,
   parseZeroWorkGuard,
+  parseTestSelect,
+  parseResultReuse,
   validateProvided,
 };
 

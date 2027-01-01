@@ -23,7 +23,7 @@ const { evaluateZeroWork, loadAllowFile, parseZeroWorkJobs, utcToday } = __nccwp
  * @typedef {{ name?: string, conclusion?: string, steps?: { name?: string, conclusion?: string }[] }} ApiJob
  */
 
-const SCHEMA_VERSION = "1.2.0";
+const SCHEMA_VERSION = "1.3.0";
 
 /**
  * @param {Record<string, JunitFailure[]>} grouped
@@ -180,9 +180,9 @@ async function fetchRunJobs({ token, repo, runId, apiUrl, fetchImpl }) {
 }
 
 /**
- * @param {{ needs: Record<string, { result?: string, outputs?: Record<string, unknown> }>, junitDir: string, logDir: string, env: NodeJS.ProcessEnv, apiJobs?: ApiJob[], staticCheck?: Record<string, unknown> | null, workCounts?: Record<string, import("../../../lib/counts").WorkCount>, zeroWorkGuard?: string, zeroWorkJobs?: string, allowJobs?: { job: string, reason: string, expires: string | null }[], testCommand?: string }} input
+ * @param {{ needs: Record<string, { result?: string, outputs?: Record<string, unknown> }>, junitDir: string, logDir: string, env: NodeJS.ProcessEnv, apiJobs?: ApiJob[], staticCheck?: Record<string, unknown> | null, workCounts?: Record<string, import("../../../lib/counts").WorkCount>, zeroWorkGuard?: string, zeroWorkJobs?: string, allowJobs?: { job: string, reason: string, expires: string | null }[], testCommand?: string, testSelection?: Record<string, unknown> | null, resultReuse?: Record<string, unknown> | null }} input
  */
-function buildSummary({ needs, junitDir, logDir, env, apiJobs, staticCheck, workCounts, zeroWorkGuard, zeroWorkJobs, allowJobs, testCommand }) {
+function buildSummary({ needs, junitDir, logDir, env, apiJobs, staticCheck, workCounts, zeroWorkGuard, zeroWorkJobs, allowJobs, testCommand, testSelection, resultReuse }) {
   const jobs = [];
   const failedJobs = [];
   const junit = collectJunit(junitDir);
@@ -312,7 +312,7 @@ function buildSummary({ needs, junitDir, logDir, env, apiJobs, staticCheck, work
     conclusion = "failure";
   }
 
-  /** @type {{ schema_version: string, repo: string, sha: string, run_id: string, run_attempt: number, workflow: string, conclusion: string, jobs: { job: string, result: string, outcome?: string, reused_from_run?: string, work?: Record<string, unknown> }[], failed_jobs: { job: string, step: string | null, test_id: string | null, message: string, expected: string | null, actual: string | null, log_excerpt: string[], file?: string | null, line?: number | null, column?: number | null, rule?: string | null, tool?: string | null, severity?: string | null }[], static_check?: Record<string, unknown>, zero_work_guard?: { mode: string, guarded_jobs: string[], failed_jobs: string[] } }} */
+  /** @type {{ schema_version: string, repo: string, sha: string, run_id: string, run_attempt: number, workflow: string, conclusion: string, jobs: { job: string, result: string, outcome?: string, reused_from_run?: string, work?: Record<string, unknown> }[], failed_jobs: { job: string, step: string | null, test_id: string | null, message: string, expected: string | null, actual: string | null, log_excerpt: string[], file?: string | null, line?: number | null, column?: number | null, rule?: string | null, tool?: string | null, severity?: string | null }[], static_check?: Record<string, unknown>, zero_work_guard?: { mode: string, guarded_jobs: string[], failed_jobs: string[] }, test_selection?: Record<string, unknown>, result_reuse?: Record<string, unknown> }} */
   const summary = {
     schema_version: SCHEMA_VERSION,
     repo: env.GITHUB_REPOSITORY || "",
@@ -346,6 +346,12 @@ function buildSummary({ needs, junitDir, logDir, env, apiJobs, staticCheck, work
       failed_jobs: zeroWork.failedJobs,
     };
   }
+  if (testSelection && typeof testSelection === "object") {
+    summary.test_selection = testSelection;
+  }
+  if (resultReuse && typeof resultReuse === "object") {
+    summary.result_reuse = resultReuse;
+  }
   return summary;
 }
 
@@ -358,10 +364,31 @@ function validateSummary(summary) {
     return false;
   }
   const doc = /** @type {{ schema_version?: string, jobs?: unknown, failed_jobs?: unknown }} */ (summary);
-  if (doc.schema_version !== "1.0.0" && doc.schema_version !== "1.1.0" && doc.schema_version !== "1.2.0") {
+  if (
+    doc.schema_version !== "1.0.0" &&
+    doc.schema_version !== "1.1.0" &&
+    doc.schema_version !== "1.2.0" &&
+    doc.schema_version !== "1.3.0"
+  ) {
     return false;
   }
   return Array.isArray(doc.jobs) && Array.isArray(doc.failed_jobs);
+}
+
+/**
+ * @param {string} filePath
+ * @returns {Record<string, unknown> | null}
+ */
+function readOptionalJson(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 async function run() {
@@ -411,6 +438,8 @@ async function run() {
     zeroWorkJobs: core.getInput("zero-work-jobs"),
     allowJobs: zeroWorkGuard === "off" ? [] : loadAllowFile(allowPath).jobs,
     testCommand: core.getInput("test-command"),
+    testSelection: readOptionalJson(core.getInput("test-select-json")),
+    resultReuse: readOptionalJson(core.getInput("result-reuse-json")),
   });
   writeJson(outputPath, summary);
   core.info(JSON.stringify(summary, null, 2));
@@ -1707,6 +1736,30 @@ function parseZeroWorkGuard(raw) {
   return text;
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseTestSelect(raw) {
+  const text = textOf(raw).trim() || "off";
+  if (text !== "off" && text !== "enforce") {
+    throw new Error(`test-select must be off or enforce; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseResultReuse(raw) {
+  const text = textOf(raw).trim() || "off";
+  if (text !== "off" && text !== "enforce") {
+    throw new Error(`result-reuse must be off or enforce; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
 module.exports = {
   TRUE_ALIASES,
   FALSE_ALIASES,
@@ -1721,6 +1774,8 @@ module.exports = {
   parsePositiveInt,
   parseStaticCheck,
   parseZeroWorkGuard,
+  parseTestSelect,
+  parseResultReuse,
   validateProvided,
 };
 

@@ -154,6 +154,14 @@ npx -y github:AppSprout-dev/ci-workflows#<full-commit-sha> --base origin/main
 
 Pin that command to the same commit as CI. Do not use the floating `v0` locally if CI is pinned. Save the command in an npm script or in `AGENTS.md`.
 
+## Affected-test selection
+
+`test-select: enforce` on fast-gate runs only the pytest files a pull request can affect. The default is `off`. Push and merge runs on `integration-branch`, and nightly runs, still execute the full suite and refresh the selection map. The selector fails closed to the full suite when it cannot map a change confidently. See [docs/migrate-pytest-caller.md](docs/migrate-pytest-caller.md).
+
+## Result reuse
+
+`result-reuse: enforce` skips a job only when a cryptographic key over every declared input matches a previously passing result. The default is `off`. Shadow reuse still records a prediction and never skips. A reused job restores the previous JUnit and work-count files and names the source run in the job summary.
+
 ## Shadow reuse
 
 `shadow-reuse: true` on fast-gate, or `actions/shadow-reuse` in a caller workflow, computes a content-addressed key and writes whether a prior success would have matched. The job still runs in full. Shadow mode never skips, short-circuits, or changes a job result. When it is on, lint, test, build, and test-after-build fetch full history so the prediction can compare the base commit. Perf, nightly, paid, GPU, and hardware jobs are never eligible. Real reuse is not enabled.
@@ -176,6 +184,9 @@ Path filtering uses [dorny/paths-filter](https://github.com/dorny/paths-filter),
 - [examples/zero-work-fast-gate.yml](examples/zero-work-fast-gate.yml)
 - [examples/zero-work-allow.json](examples/zero-work-allow.json)
 - [examples/planted-failures.yml](examples/planted-failures.yml)
+- [examples/pytest-self-hosted.yml](examples/pytest-self-hosted.yml)
+- [examples/pytest-nightly.yml](examples/pytest-nightly.yml)
+- [docs/migrate-pytest-caller.md](docs/migrate-pytest-caller.md)
 
 ## Developing this repository
 

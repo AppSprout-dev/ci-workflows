@@ -13,3 +13,6 @@ fixtures/repo-gate/static-pass/static-check.json
 *.log
 __pycache__/
 *.pyc
+.ci/test-select-map.json
+/test-select.json
+.pytest_cache/

@@ -1,0 +1,136 @@
+"use strict";
+
+const { describe, it } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const { computeReuseKey, reuseDecision, saveSuccess, inspectRecord, restoreSuccess } = require("../lib/result-reuse");
+
+/**
+ * @param {string} dir
+ * @param {string[]} args
+ */
+function git(dir, args) {
+  const result = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  if (result.status !== 0) {
+    throw new Error(result.stderr || result.stdout);
+  }
+}
+
+function repo() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reuse-real-"));
+  git(dir, ["init", "-q", "-b", "main"]);
+  git(dir, ["config", "user.email", "ci@example.com"]);
+  git(dir, ["config", "user.name", "ci"]);
+  fs.writeFileSync(path.join(dir, "app.py"), "x = 1\n");
+  fs.mkdirSync(path.join(dir, ".ci"));
+  fs.writeFileSync(path.join(dir, ".ci/reuse.json"), JSON.stringify({ jobs: { test: { inputs: ["app.py"] } } }));
+  fs.mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".github/workflows/fast-gate.yml"), "name: fast-gate\n");
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "base"]);
+  return dir;
+}
+
+describe("result reuse", () => {
+  it("skips only when the key matches a passing record", () => {
+    const dir = repo();
+    const records = fs.mkdtempSync(path.join(os.tmpdir(), "reuse-store-"));
+    const key = computeReuseKey({
+      jobId: "test",
+      command: "pytest",
+      inputs: ["app.py"],
+      workdir: dir,
+      reuseConfigPath: ".ci/reuse.json",
+      workflowPath: ".github/workflows/fast-gate.yml",
+      ciWorkflowsSha: "abc",
+    });
+    const junit = path.join(dir, "junit.xml");
+    fs.writeFileSync(junit, "<testsuite tests=\"1\"><testcase name=\"ok\"/></testsuite>\n");
+    saveSuccess(
+      records,
+      {
+        key: key.key,
+        result: "success",
+        run_id: "77",
+        run_attempt: 1,
+        commit: "abc",
+        event: "push",
+        ref: "refs/heads/main",
+        created: "2026-12-31T00:00:00Z",
+      },
+      { junitPath: junit },
+    );
+    const inspected = inspectRecord(records, key.key);
+    const decision = reuseDecision({
+      eligible: true,
+      reason: "eligible",
+      record: inspected.record,
+      fork: false,
+      tampered: inspected.tampered,
+    });
+    assert.equal(decision.skip, true);
+    assert.equal(decision.reused_from_run, "77");
+    const restored = path.join(dir, "restored.xml");
+    assert.equal(restoreSuccess(records, key.key, { junitPath: restored }).ok, true);
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(records, { recursive: true, force: true });
+  });
+
+  it("runs when the reuse record is tampered", () => {
+    const dir = repo();
+    const records = fs.mkdtempSync(path.join(os.tmpdir(), "reuse-tamper-"));
+    const key = computeReuseKey({
+      jobId: "test",
+      command: "pytest",
+      inputs: ["app.py"],
+      workdir: dir,
+      reuseConfigPath: ".ci/reuse.json",
+      workflowPath: ".github/workflows/fast-gate.yml",
+      ciWorkflowsSha: "abc",
+    });
+    saveSuccess(
+      records,
+      {
+        key: key.key,
+        result: "success",
+        run_id: "77",
+        run_attempt: 1,
+        commit: "abc",
+        event: "push",
+        ref: "refs/heads/main",
+        created: "2026-12-31T00:00:00Z",
+      },
+      {},
+    );
+    const file = path.join(records, `${key.key}.json`);
+    const tampered = JSON.parse(fs.readFileSync(file, "utf8"));
+    tampered.run_id = "88";
+    fs.writeFileSync(file, JSON.stringify(tampered));
+    const inspected = inspectRecord(records, key.key);
+    assert.equal(inspected.tampered, true);
+    const decision = reuseDecision({
+      eligible: true,
+      reason: "eligible",
+      record: inspected.record,
+      fork: false,
+      tampered: inspected.tampered,
+    });
+    assert.equal(decision.skip, false);
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(records, { recursive: true, force: true });
+  });
+
+  it("never reuses a fork pull request result", () => {
+    const decision = reuseDecision({
+      eligible: true,
+      reason: "eligible",
+      record: { run_id: "1" },
+      fork: true,
+      tampered: false,
+    });
+    assert.equal(decision.skip, false);
+  });
+});

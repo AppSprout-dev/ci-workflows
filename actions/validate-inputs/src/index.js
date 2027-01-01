@@ -10,6 +10,8 @@ const {
   parsePositiveInt,
   parseStaticCheck,
   parseZeroWorkGuard,
+  parseTestSelect,
+  parseResultReuse,
 } = require("../../../lib/validate");
 const { errorMessage } = require("../../../lib/errors");
 
@@ -64,6 +66,12 @@ async function run() {
   }
   if (core.getInput("zero-work-guard") || flag("check-zero-work-guard")) {
     checked.push(`zero-work-guard=${parseZeroWorkGuard(core.getInput("zero-work-guard"))}`);
+  }
+  if (core.getInput("test-select") || flag("check-test-select")) {
+    checked.push(`test-select=${parseTestSelect(core.getInput("test-select"))}`);
+  }
+  if (core.getInput("result-reuse") || flag("check-result-reuse")) {
+    checked.push(`result-reuse=${parseResultReuse(core.getInput("result-reuse"))}`);
   }
 
   core.info(`validate-inputs: ok (${checked.join("; ") || "nothing to check"})`);

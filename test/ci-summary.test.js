@@ -56,7 +56,7 @@ describe("ci-summary", () => {
         GITHUB_WORKFLOW: "fast-gate",
       },
     });
-    assert.equal(summary.schema_version, "1.2.0");
+    assert.equal(summary.schema_version, "1.3.0");
     assert.equal(validateSummary(summary), true);
     assert.equal(
       validateSummary({
@@ -69,6 +69,14 @@ describe("ci-summary", () => {
     assert.equal(
       validateSummary({
         schema_version: "1.1.0",
+        jobs: [],
+        failed_jobs: [],
+      }),
+      true,
+    );
+    assert.equal(
+      validateSummary({
+        schema_version: "1.2.0",
         jobs: [],
         failed_jobs: [],
       }),
@@ -160,7 +168,7 @@ describe("ci-summary", () => {
         ],
       },
     });
-    assert.equal(summary.schema_version, "1.2.0");
+    assert.equal(summary.schema_version, "1.3.0");
     assert.equal(summary.static_check.result, "fail");
     assert.equal(summary.failed_jobs[1].file, "app.py");
     assert.equal(summary.failed_jobs[1].test_id, null);
@@ -202,7 +210,7 @@ describe("ci-summary", () => {
       zeroWorkJobs: "test",
       testCommand: "pytest",
     });
-    assert.equal(summary.schema_version, "1.2.0");
+    assert.equal(summary.schema_version, "1.3.0");
     assert.equal(summary.jobs.find((job) => job.job === "test").work.verdict, "zero-work");
     assert.equal(summary.zero_work_guard.mode, "enforce");
     assert.equal(summary.failed_jobs.some((item) => item.rule === "zero-work"), true);

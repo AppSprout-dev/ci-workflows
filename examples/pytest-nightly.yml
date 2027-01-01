@@ -1,0 +1,20 @@
+# Nightly full suite. Refreshes the pytest selection map.
+name: nightly
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  nightly:
+    uses: AppSprout-dev/ci-workflows/.github/workflows/nightly.yml@v0
+    with:
+      runs-on: '["self-hosted","linux"]'
+      nightly-command: python3 -m pytest -n auto --junitxml="$CI_JUNIT_PATH"
+      toolchains: python-uv
+      test-select: enforce

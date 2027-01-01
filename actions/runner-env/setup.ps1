@@ -159,6 +159,35 @@ if (-not [string]::IsNullOrWhiteSpace($env:INPUT_CACHE_ROOT)) {
     $baseCacheRoot = Join-Path $homeDir '.ci-cache'
 }
 $cacheRoot = Join-Path $baseCacheRoot $runnerKey
+if (-not (Test-Path -LiteralPath $cacheRoot)) {
+    New-Item -ItemType Directory -Path $cacheRoot | Out-Null
+}
+$lockPath = Join-Path $cacheRoot '.setup.lock'
+$script:SetupLock = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+
+function Get-LockfileKey {
+    $names = @('uv.lock', 'poetry.lock', 'Pipfile.lock', 'requirements.txt', 'Cargo.lock', 'package-lock.json', 'packages.lock.json')
+    $roots = @()
+    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_WORKSPACE)) { $roots += $env:GITHUB_WORKSPACE }
+    $roots += (Get-Location).Path
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    $found = $false
+    $chunks = New-Object System.Collections.Generic.List[byte]
+    foreach ($name in $names) {
+        foreach ($root in $roots) {
+            $candidate = Join-Path $root $name
+            if (Test-Path -LiteralPath $candidate) {
+                $found = $true
+                $bytes = [System.IO.File]::ReadAllBytes($candidate)
+                $chunks.AddRange($bytes)
+                break
+            }
+        }
+    }
+    if (-not $found) { return 'nolock' }
+    $hash = $hasher.ComputeHash($chunks.ToArray())
+    return ([BitConverter]::ToString($hash) -replace '-', '').Substring(0, 16).ToLowerInvariant()
+}
 
 # Probe Rust with the runner's original environment before CARGO_HOME/RUSTUP_HOME move.
 $origRustupHome = $env:RUSTUP_HOME
@@ -173,7 +202,8 @@ $cargoHome = Join-Path $cacheRoot 'cargo'
 $rustupHome = Join-Path $cacheRoot 'rustup'
 $cargoTargetDir = Join-Path $cacheRoot 'target'
 $uvCacheDir = Join-Path $cacheRoot 'uv-cache'
-$uvProjectEnvironment = Join-Path $cacheRoot 'venv-py'
+$venvKey = Get-LockfileKey
+$uvProjectEnvironment = Join-Path $cacheRoot ("venv-{0}-py{1}" -f $venvKey, $pythonVersion)
 $uvToolDir = Join-Path $cacheRoot 'uv-tools'
 $uvToolBinDir = Join-Path $cacheRoot 'uv-bin'
 $uvPythonInstallDir = Join-Path $cacheRoot 'uv-python'
@@ -189,7 +219,7 @@ $dotnetHome = Join-Path $cacheRoot 'dotnet'
 $cargoBin = Join-Path $cargoHome 'bin'
 
 @(
-    $cacheRoot, $cargoHome, $rustupHome, $cargoTargetDir, $uvCacheDir, $uvToolDir,
+    $cacheRoot, $cargoHome, $rustupHome, $cargoTargetDir, $uvCacheDir, $uvProjectEnvironment, $uvToolDir,
     $uvToolBinDir, $uvPythonInstallDir, $pipCacheDir, $npmCache, $yarnCache,
     $pnpmStore, $nugetPackages, $nugetHttpCache, $dotnetCliHome, $nodeHome, $dotnetHome, $cargoBin
 ) | ForEach-Object {
