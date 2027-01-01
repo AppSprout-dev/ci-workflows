@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { parseCatalog, makeScratchCopy, applyChange, runPlantedFailures, listPlantIds, runGate, gateInvocation, MATRIX_JOB_CAP } = require("../lib/plants");
+const ROOT = path.resolve(__dirname, "..");
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "plants-"));
@@ -90,6 +91,48 @@ describe("plant catalog", () => {
     makeScratchCopy(repo, copy);
     const remotes = spawnSync("git", ["remote"], { cwd: copy, encoding: "utf8" });
     assert.equal(remotes.stdout.trim(), "");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("restores history and tags before cloning a shallow tagless checkout", () => {
+    const root = tempDir();
+    const shallow = path.join(root, "shallow");
+    const cloned = spawnSync(
+      "git",
+      ["clone", "--depth", "1", "--no-tags", `file://${ROOT}`, shallow],
+      { encoding: "utf8" },
+    );
+    assert.equal(cloned.status, 0, cloned.stderr || cloned.stdout);
+    assert.equal(
+      spawnSync("git", ["rev-parse", "--is-shallow-repository"], { cwd: shallow, encoding: "utf8" }).stdout.trim(),
+      "true",
+    );
+    assert.equal(spawnSync("git", ["tag"], { cwd: shallow, encoding: "utf8" }).stdout.trim(), "");
+    assert.notEqual(
+      spawnSync("git", ["cat-file", "-t", "ab79f34f38277e1da71f154fd0e32462a5b68d64"], {
+        cwd: shallow,
+        encoding: "utf8",
+      }).status,
+      0,
+    );
+    const copy = path.join(root, "copy");
+    makeScratchCopy(shallow, copy);
+    assert.equal(
+      spawnSync("git", ["rev-parse", "--is-shallow-repository"], { cwd: copy, encoding: "utf8" }).stdout.trim(),
+      "false",
+    );
+    assert.equal(
+      spawnSync("git", ["cat-file", "-t", "ab79f34f38277e1da71f154fd0e32462a5b68d64"], {
+        cwd: copy,
+        encoding: "utf8",
+      }).stdout.trim(),
+      "commit",
+    );
+    assert.equal(
+      spawnSync("git", ["rev-parse", "--verify", "v0^{commit}"], { cwd: copy, encoding: "utf8" }).status,
+      0,
+    );
+    assert.equal(spawnSync("git", ["remote"], { cwd: copy, encoding: "utf8" }).stdout.trim(), "");
     fs.rmSync(root, { recursive: true, force: true });
   });
 

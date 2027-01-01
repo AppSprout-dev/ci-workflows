@@ -18,6 +18,7 @@ Release cargo target slots at job end, count cargo tests for the zero-work guard
 - Self-test job lookups paginate past the first 100 jobs.
 - Plant ids must be 1-64 characters from `[A-Za-z0-9._-]`. A parallel planted-failures catalog may list at most 256 plants.
 - Reusable `planted-failures.yml` runs as one job by default. `parallel: true` opts into the per-plant matrix used by this repository's GitHub-hosted self-tests.
+- Planted-failures restores full history and tags before cloning a shallow checkout. The scratch copy still drops remotes, and the control gate still has to pass.
 
 The maintainer tags `v0.4.3` and moves `v0` after review. This change does not create those tags.
 
