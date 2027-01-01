@@ -39,6 +39,7 @@ function main() {
   git(dir, ["commit", "-q", "-m", "unrelated"]);
   assert.equal(git(dir, ["rev-parse", "--is-shallow-repository"]), "false");
 
+  const repository = process.env.GITHUB_REPOSITORY || "example/app";
   const key = computeKey({
     jobId: "build",
     command: "python3 -c \"import app\"",
@@ -48,6 +49,7 @@ function main() {
     workflowPath: ".github/workflows/fast-gate.yml",
     ciWorkflowsSha: "abc",
     toolchains: detectToolchains(),
+    repository,
   });
   const recordDir = path.join(dir, "records");
   writeRecord(recordDir, {
@@ -59,6 +61,7 @@ function main() {
     event: "push",
     ref: "refs/heads/main",
     created: "2026-12-31T00:00:00Z",
+    repository,
   });
 
   const output = path.join(dir, "github-output");
@@ -68,6 +71,7 @@ function main() {
     encoding: "utf8",
     env: {
       ...process.env,
+      GITHUB_REPOSITORY: repository,
       GITHUB_OUTPUT: output,
       "INPUT_JOB-ID": "build",
       INPUT_COMMAND: 'python3 -c "import app"',

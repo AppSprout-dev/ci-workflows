@@ -98,6 +98,14 @@ inputs:
     description: When true, validate result-reuse, including the empty default.
     required: false
     default: "false"
+  max-workers:
+    description: Empty or an integer >= 1. Empty leaves tool defaults unchanged.
+    required: false
+    default: ""
+  check-max-workers:
+    description: When true, validate max-workers, including the empty default.
+    required: false
+    default: "false"
 runs:
   using: node24
   main: dist/index.js

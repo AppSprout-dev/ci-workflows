@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "language": "cargo",
+  "map_path": ".ci/custom-select-map.json"
+}

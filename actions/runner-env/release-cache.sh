@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Release the cargo target slot claimed by runner-env and enforce the size bound.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=actions/runner-env/local-cache.sh
+. "${ROOT}/local-cache.sh"
+
+cache_root="${CI_RUNNER_CACHE_ROOT:-}"
+slot="${CI_CACHE_SLOT:-}"
+max_gb="${CI_CACHE_MAX_GB:-30}"
+
+if [ -z "${cache_root}" ]; then
+  echo "release-cache: no isolated cache root; nothing to release"
+  exit 0
+fi
+
+if [ "${slot}" = "fork" ] || [[ "${cache_root}" == *"/untrusted/"* ]]; then
+  rm -rf "${cache_root}"
+  echo "release-cache: removed fork scratch ${cache_root}"
+  exit 0
+fi
+
+lock_cache_root "${cache_root}"
+release_target_slot "${cache_root}" "${slot}"
+maintain_local_cache "${cache_root}" "${max_gb}"
+echo "release-cache: released slot=${slot:-none} cache_root=${cache_root}"

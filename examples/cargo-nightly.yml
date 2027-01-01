@@ -1,0 +1,20 @@
+# Nightly full suite for a cargo workspace. Refreshes the selection map.
+name: nightly
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  nightly:
+    uses: AppSprout-dev/ci-workflows/.github/workflows/nightly.yml@v0
+    with:
+      runs-on: '["self-hosted","linux"]'
+      nightly-command: cargo test --workspace
+      toolchains: rust
+      test-select: enforce

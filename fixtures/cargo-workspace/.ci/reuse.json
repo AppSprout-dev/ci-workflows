@@ -1,0 +1,13 @@
+{
+  "jobs": {
+    "test": {
+      "inputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/alpha/src/lib.rs",
+        "crates/beta/src/lib.rs",
+        "crates/gamma/src/lib.rs"
+      ]
+    }
+  }
+}

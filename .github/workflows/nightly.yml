@@ -47,6 +47,11 @@ on:
         required: false
         type: string
         default: .ci/test-select.json
+      max-workers:
+        description: Cap cargo and pytest workers. Empty leaves today's defaults unchanged.
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -81,6 +86,8 @@ jobs:
           toolchains: ${{ inputs.toolchains }}
           runs-on: ${{ inputs.runs-on }}
           force-isolation: ${{ inputs.force-isolation }}
+          check-max-workers: "true"
+          max-workers: ${{ inputs.max-workers }}
       - name: Prepare runner environment
         id: runner_env
         uses: ./.ci-workflows/actions/runner-env
@@ -90,6 +97,7 @@ jobs:
           node: ${{ contains(inputs.toolchains, 'node') }}
           dotnet: ${{ contains(inputs.toolchains, 'dotnet') }}
           force-isolation: ${{ inputs.force-isolation }}
+          max-workers: ${{ inputs.max-workers }}
       - name: Restore GitHub-hosted caches
         if: steps.runner_env.outputs.isolated != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -141,6 +149,14 @@ jobs:
           if [ -f "${src}" ]; then
             cp "${src}" "${dest}"
           fi
+      - name: Release local cache slot
+        if: always() && steps.runner_env.outputs.isolated == 'true' && inputs.shell != 'pwsh'
+        shell: bash
+        run: bash "${GITHUB_WORKSPACE}/.ci-workflows/actions/runner-env/release-cache.sh"
+      - name: Release local cache slot (pwsh)
+        if: always() && steps.runner_env.outputs.isolated == 'true' && inputs.shell == 'pwsh'
+        shell: pwsh
+        run: pwsh -NoProfile -File "${GITHUB_WORKSPACE}/.ci-workflows/actions/runner-env/release-cache.ps1"
       - name: Job summary
         if: always()
         uses: ./.ci-workflows/actions/job-summary

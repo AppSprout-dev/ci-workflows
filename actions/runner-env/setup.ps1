@@ -124,6 +124,31 @@ $pythonVersion = if ([string]::IsNullOrWhiteSpace($env:INPUT_PYTHON_VERSION)) { 
 $dotnetChannel = if ([string]::IsNullOrWhiteSpace($env:INPUT_DOTNET_CHANNEL)) { '8.0' } else { $env:INPUT_DOTNET_CHANNEL.Trim() }
 $rustComponents = if ($null -eq $env:INPUT_RUST_COMPONENTS) { '' } else { $env:INPUT_RUST_COMPONENTS }
 $forceIsolation = Convert-StrictBool 'force-isolation' $env:INPUT_FORCE_ISOLATION
+$maxWorkers = if ($null -eq $env:INPUT_MAX_WORKERS) { '' } else { $env:INPUT_MAX_WORKERS.Trim() }
+$cacheMaxGb = if ([string]::IsNullOrWhiteSpace($env:INPUT_CACHE_MAX_GB)) { '30' } else { $env:INPUT_CACHE_MAX_GB.Trim() }
+if (-not [string]::IsNullOrWhiteSpace($maxWorkers) -and $maxWorkers -notmatch '^[1-9][0-9]*$') {
+    throw ("runner-env: max-workers must be empty or an integer >= 1; got '{0}'" -f $maxWorkers)
+}
+if ($cacheMaxGb -notmatch '^[1-9][0-9]*$') {
+    throw ("runner-env: cache-max-gb must be an integer >= 1; got '{0}'" -f $cacheMaxGb)
+}
+
+function Add-WorkerCap {
+    if ([string]::IsNullOrWhiteSpace($maxWorkers)) { return }
+    Add-GitHubEnv 'CARGO_BUILD_JOBS' $maxWorkers
+    Add-GitHubEnv 'RUST_TEST_THREADS' $maxWorkers
+    Add-GitHubEnv 'PYTEST_XDIST_AUTO_NUM_WORKERS' $maxWorkers
+    Write-Output ("runner-env: max-workers={0} (CARGO_BUILD_JOBS, RUST_TEST_THREADS, PYTEST_XDIST_AUTO_NUM_WORKERS)" -f $maxWorkers)
+}
+
+function Test-ForkPullRequest {
+    if ($env:GITHUB_EVENT_NAME -ne 'pull_request') { return $false }
+    if ($env:CI_FORK_PR -eq 'true') { return $true }
+    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_HEAD_REF_REPO) -and -not [string]::IsNullOrWhiteSpace($env:GITHUB_REPOSITORY) -and $env:GITHUB_HEAD_REF_REPO -ne $env:GITHUB_REPOSITORY) {
+        return $true
+    }
+    return $false
+}
 
 $runnerEnvironment = $env:RUNNER_ENVIRONMENT
 if (-not $forceIsolation -and $runnerEnvironment -eq 'github-hosted') {
@@ -135,10 +160,14 @@ if (-not $forceIsolation -and $runnerEnvironment -eq 'github-hosted') {
     if (-not $wantPython -or (Test-CommandExists 'uv') -or (Test-CommandExists 'python') -or (Test-CommandExists 'python3')) { $pythonReady = 'true' }
     if (-not $wantNode -or (Test-CommandExists 'node')) { $nodeReady = 'true' }
     if (-not $wantDotnet -or (Test-CommandExists 'dotnet')) { $dotnetReady = 'true' }
+    Add-WorkerCap
     Write-ActionOutput 'isolated' 'false'
     Write-ActionOutput 'warm' 'false'
     Write-ActionOutput 'runner_key' ''
     Write-ActionOutput 'cache_root' ''
+    Write-ActionOutput 'local_cache' 'false'
+    Write-ActionOutput 'github_cache' 'true'
+    Write-ActionOutput 'cache_slot' ''
     Write-ActionOutput 'rust_ready' $rustReady
     Write-ActionOutput 'python_ready' $pythonReady
     Write-ActionOutput 'node_ready' $nodeReady
@@ -164,6 +193,23 @@ if (-not (Test-Path -LiteralPath $cacheRoot)) {
 }
 $lockPath = Join-Path $cacheRoot '.setup.lock'
 $script:SetupLock = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $here 'local-cache.ps1')
+
+$forkScratch = ''
+$cacheSlot = ''
+if (Test-ForkPullRequest) {
+    $run = if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'local' }
+    $job = if ($env:GITHUB_JOB) { $env:GITHUB_JOB } else { 'job' }
+    $forkScratch = Join-Path $cacheRoot ("untrusted/{0}-{1}" -f $run, $job)
+    if (-not (Test-Path -LiteralPath $forkScratch)) {
+        New-Item -ItemType Directory -Path $forkScratch | Out-Null
+    }
+    Write-Output ("runner-env: fork pull request uses scratch cache {0} and does not write the trusted runner cache" -f $forkScratch)
+} else {
+    $cacheSlot = Claim-TargetSlot -CacheRoot $cacheRoot
+}
 
 function Get-LockfileKey {
     $names = @('uv.lock', 'poetry.lock', 'Pipfile.lock', 'requirements.txt', 'Cargo.lock', 'package-lock.json', 'packages.lock.json')
@@ -198,24 +244,42 @@ if ($wantRust -and (Test-RustUsableOnPath)) {
     Write-Output 'runner-env: existing Rust is usable with the runner original environment'
 }
 
-$cargoHome = Join-Path $cacheRoot 'cargo'
-$rustupHome = Join-Path $cacheRoot 'rustup'
-$cargoTargetDir = Join-Path $cacheRoot 'target'
-$uvCacheDir = Join-Path $cacheRoot 'uv-cache'
+if (-not [string]::IsNullOrWhiteSpace($forkScratch)) {
+    $cargoHome = Join-Path $forkScratch 'cargo'
+    $cargoTargetDir = Join-Path $forkScratch 'target'
+    $uvCacheDir = Join-Path $forkScratch 'uv-cache'
+    $pipCacheDir = Join-Path $forkScratch 'pip'
+} else {
+    $cargoHome = Join-Path $cacheRoot 'cargo'
+    if ($cacheSlot -eq '0') {
+        $cargoTargetDir = Join-Path $cacheRoot 'target'
+    } elseif ($cacheSlot -match '^[1-3]$') {
+        $cargoTargetDir = Join-Path $cacheRoot ("target-slot-{0}" -f $cacheSlot)
+    } else {
+        $cargoTargetDir = Join-Path $cacheRoot ("target-{0}" -f $cacheSlot)
+    }
+    $uvCacheDir = Join-Path $cacheRoot 'uv-cache'
+    $pipCacheDir = Join-Path $cacheRoot 'pip'
+}
+if (-not [string]::IsNullOrWhiteSpace($forkScratch)) {
+    $toolRoot = $forkScratch
+} else {
+    $toolRoot = $cacheRoot
+}
+$rustupHome = Join-Path $toolRoot 'rustup'
 $venvKey = Get-LockfileKey
-$uvProjectEnvironment = Join-Path $cacheRoot ("venv-{0}-py{1}" -f $venvKey, $pythonVersion)
-$uvToolDir = Join-Path $cacheRoot 'uv-tools'
-$uvToolBinDir = Join-Path $cacheRoot 'uv-bin'
-$uvPythonInstallDir = Join-Path $cacheRoot 'uv-python'
-$pipCacheDir = Join-Path $cacheRoot 'pip'
-$npmCache = Join-Path $cacheRoot 'npm'
-$yarnCache = Join-Path $cacheRoot 'yarn'
-$pnpmStore = Join-Path $cacheRoot 'pnpm'
-$nugetPackages = Join-Path $cacheRoot 'nuget'
-$nugetHttpCache = Join-Path $cacheRoot 'nuget-http'
-$dotnetCliHome = Join-Path $cacheRoot 'dotnet-home'
-$nodeHome = Join-Path $cacheRoot 'node'
-$dotnetHome = Join-Path $cacheRoot 'dotnet'
+$uvProjectEnvironment = Join-Path $toolRoot ("venv-{0}-py{1}" -f $venvKey, $pythonVersion)
+$uvToolDir = Join-Path $toolRoot 'uv-tools'
+$uvToolBinDir = Join-Path $toolRoot 'uv-bin'
+$uvPythonInstallDir = Join-Path $toolRoot 'uv-python'
+$npmCache = Join-Path $toolRoot 'npm'
+$yarnCache = Join-Path $toolRoot 'yarn'
+$pnpmStore = Join-Path $toolRoot 'pnpm'
+$nugetPackages = Join-Path $toolRoot 'nuget'
+$nugetHttpCache = Join-Path $toolRoot 'nuget-http'
+$dotnetCliHome = Join-Path $toolRoot 'dotnet-home'
+$nodeHome = Join-Path $toolRoot 'node'
+$dotnetHome = Join-Path $toolRoot 'dotnet'
 $cargoBin = Join-Path $cargoHome 'bin'
 
 @(
@@ -228,9 +292,20 @@ $cargoBin = Join-Path $cargoHome 'bin'
     }
 }
 
-Add-GitHubEnv 'CI_CACHE_ROOT' $baseCacheRoot
+$exportedCacheRoot = $cacheRoot
+$exportedCacheBase = $baseCacheRoot
+if (-not [string]::IsNullOrWhiteSpace($forkScratch)) {
+    $exportedCacheRoot = $forkScratch
+    $exportedCacheBase = $forkScratch
+    $cacheSlot = 'fork'
+}
+Add-GitHubEnv 'CI_CACHE_ROOT' $exportedCacheBase
 Add-GitHubEnv 'CI_RUNNER_KEY' $runnerKey
-Add-GitHubEnv 'CI_RUNNER_CACHE_ROOT' $cacheRoot
+Add-GitHubEnv 'CI_RUNNER_CACHE_ROOT' $exportedCacheRoot
+Add-GitHubEnv 'CI_CACHE_SLOT' $cacheSlot
+Add-GitHubEnv 'CI_CACHE_MAX_GB' $cacheMaxGb
+Add-GitHubEnv 'CI_LOCAL_CACHE' 'true'
+Add-WorkerCap
 Add-GitHubEnv 'CARGO_HOME' $cargoHome
 Add-GitHubEnv 'CARGO_TARGET_DIR' $cargoTargetDir
 Add-GitHubEnv 'UV_CACHE_DIR' $uvCacheDir
@@ -282,7 +357,7 @@ if ($pathHadDotnet) {
     Write-Output ("runner-env: reusing existing dotnet on PATH ({0}, version {1})" -f $pathDotnetSource, $pathDotnetVersion)
 }
 
-$stampFile = Join-Path $cacheRoot '.runner-env-stamp'
+$stampFile = Join-Path $toolRoot '.runner-env-stamp'
 $warm = 'false'
 if (Test-Path -LiteralPath $stampFile) { $warm = 'true' }
 
@@ -498,13 +573,17 @@ if ($wantPython -and $pythonReady -ne 'true') { throw 'runner-env: python-uv was
 if ($wantNode -and $nodeReady -ne 'true') { throw 'runner-env: Node was requested but is not ready' }
 if ($wantDotnet -and $dotnetReady -ne 'true') { throw 'runner-env: dotnet was requested but is not ready' }
 
+if ([string]::IsNullOrWhiteSpace($forkScratch)) {
+    Maintain-LocalCache -CacheRoot $cacheRoot -MaxGb ([int]$cacheMaxGb)
+}
+
 $installsSkipped = 'false'
 if (-not $script:installsDone) { $installsSkipped = 'true' }
 if ($warm -eq 'true' -and $installsSkipped -ne 'true') { $warm = 'false' }
 
 @(
     "runner_key=$runnerKey"
-    "cache_root=$cacheRoot"
+    "cache_root=$exportedCacheRoot"
     "rust=$wantRust"
     "python_uv=$wantPython"
     "node=$wantNode"
@@ -514,7 +593,10 @@ if ($warm -eq 'true' -and $installsSkipped -ne 'true') { $warm = 'false' }
 Write-ActionOutput 'isolated' 'true'
 Write-ActionOutput 'warm' $warm
 Write-ActionOutput 'runner_key' $runnerKey
-Write-ActionOutput 'cache_root' $cacheRoot
+Write-ActionOutput 'cache_root' $exportedCacheRoot
+Write-ActionOutput 'local_cache' 'true'
+Write-ActionOutput 'github_cache' 'false'
+Write-ActionOutput 'cache_slot' $cacheSlot
 Write-ActionOutput 'rust_ready' $rustReady
 Write-ActionOutput 'python_ready' $pythonReady
 Write-ActionOutput 'node_ready' $nodeReady
@@ -522,4 +604,4 @@ Write-ActionOutput 'dotnet_ready' $dotnetReady
 Write-ActionOutput 'installs_skipped' $installsSkipped
 
 Write-Output ("runner-env runner_key={0} cache_root={1} isolated=true warm={2} installs_skipped={3} rust_ready={4} python_ready={5} node_ready={6} dotnet_ready={7}" -f `
-    $runnerKey, $cacheRoot, $warm, $installsSkipped, $rustReady, $pythonReady, $nodeReady, $dotnetReady)
+    $runnerKey, $exportedCacheRoot, $warm, $installsSkipped, $rustReady, $pythonReady, $nodeReady, $dotnetReady)

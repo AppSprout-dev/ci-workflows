@@ -71,6 +71,7 @@ async function run() {
       inputs: job.inputs || [],
     },
     fork,
+    workdir,
   );
 
   /**
@@ -401,17 +402,22 @@ function computeReuseKey(input) {
   if (!repository) {
     throw new Error("repository identity is missing");
   }
+  const cargoManifests = listCargoManifests(input.workdir);
+  const inputs = [...new Set([...(input.inputs || []), ...cargoManifests])];
+  const envNames = cargoManifests.length
+    ? [...new Set([...(input.envNames || []), ...CARGO_REUSE_ENV])]
+    : input.envNames || [];
   const base = computeKey({
     jobId: input.jobId,
     command: input.command,
     args: input.args || [],
-    inputs: input.inputs,
+    inputs,
     workdir: input.workdir,
     reuseConfigPath: input.reuseConfigPath,
     workflowPath: input.workflowPath,
     ciWorkflowsSha: input.ciWorkflowsSha,
     toolchains: detectToolchains(),
-    envNames: input.envNames || [],
+    envNames,
     env,
     repository,
   });
@@ -457,6 +463,10 @@ function inspectRecord(dir, key) {
   }
   const record = readRecord(dir, key);
   if (!record) {
+    return { record: null, tampered: true };
+  }
+  const expected = String(process.env.GITHUB_REPOSITORY || "");
+  if (!expected || String(record.repository || "") !== expected) {
     return { record: null, tampered: true };
   }
   return { record, tampered: false };
@@ -518,16 +528,99 @@ function restoreSuccess(dir, key, artifacts) {
   return { ok: true, reason: `reused from run ${record.run_id}`, record };
 }
 
+const CARGO_REUSE_ENV = ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET"];
+
+/**
+ * @param {string} workdir
+ * @returns {string[]}
+ */
+function listCargoManifests(workdir) {
+  if (!fs.existsSync(path.join(workdir, "Cargo.toml"))) {
+    return [];
+  }
+  /** @type {string[]} */
+  const out = [];
+  /**
+   * @param {string} dir
+   */
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "target" || entry.name === ".git" || entry.name === "node_modules") {
+        continue;
+      }
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.name === "Cargo.toml") {
+        out.push(path.relative(workdir, full).replace(/\\/g, "/"));
+      }
+    }
+  };
+  walk(workdir);
+  return out.sort();
+}
+
+/**
+ * @param {string} workdir
+ */
+function cargoRequiredInputs(workdir) {
+  /** @type {string[]} */
+  const required = [];
+  const candidates = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    ".cargo/config.toml",
+    ".cargo/config",
+  ];
+  for (const rel of candidates) {
+    if (fs.existsSync(path.join(workdir, rel))) {
+      required.push(rel);
+    }
+  }
+  return required;
+}
+
+/**
+ * Cargo jobs reuse only when the declared inputs cover the lockfile, toolchain,
+ * and workspace config. A missing declaration runs the job.
+ * @param {string} workdir
+ * @param {string[]} inputs
+ */
+function cargoReuseInputsComplete(workdir, inputs) {
+  if (!fs.existsSync(path.join(workdir, "Cargo.toml"))) {
+    return { ok: true, reason: "not a cargo workspace" };
+  }
+  const declared = new Set((inputs || []).map((item) => String(item).replace(/\\/g, "/")));
+  const missing = cargoRequiredInputs(workdir).filter((rel) => !declared.has(rel));
+  if (missing.length) {
+    return { ok: false, reason: `cargo reuse requires declared inputs: ${missing.join(", ")}` };
+  }
+  return { ok: true, reason: "cargo reuse inputs are declared" };
+}
+
 /**
  * @param {string} jobId
  * @param {{ kind?: string, nondeterministic?: boolean, inputs?: string[] }} job
  * @param {boolean} fork
+ * @param {string} [workdir]
  */
-function reuseEligibility(jobId, job, fork) {
+function reuseEligibility(jobId, job, fork, workdir) {
   if (fork) {
     return { eligible: false, reason: "fork pull requests are not eligible" };
   }
-  return eligibility(jobId, { ...job, fork: false });
+  const base = eligibility(jobId, { ...job, fork: false });
+  if (!base.eligible) {
+    return base;
+  }
+  if (workdir) {
+    const cargo = cargoReuseInputsComplete(workdir, (job && job.inputs) || []);
+    if (!cargo.ok) {
+      return { eligible: false, reason: cargo.reason };
+    }
+  }
+  return base;
 }
 
 module.exports = {
@@ -538,6 +631,8 @@ module.exports = {
   saveSuccess,
   restoreSuccess,
   reuseEligibility,
+  cargoRequiredInputs,
+  cargoReuseInputsComplete,
 };
 
 
@@ -693,8 +788,9 @@ function writeRecord(dir, record) {
 /**
  * @param {string} dir
  * @param {string} key
+ * @param {NodeJS.ProcessEnv} [env]
  */
-function readRecord(dir, key) {
+function readRecord(dir, key, env) {
   const file = path.join(dir, `${key}.json`);
   if (!fs.existsSync(file)) {
     return null;
@@ -705,6 +801,11 @@ function readRecord(dir, key) {
       return null;
     }
     if (record.key !== key || record.result !== "success") {
+      return null;
+    }
+    const expected = String((env || process.env).GITHUB_REPOSITORY || "");
+    const stored = String(record.repository || "");
+    if (!expected || !stored || stored !== expected) {
       return null;
     }
     return record;
@@ -774,6 +875,7 @@ function detectToolchains() {
   };
   capture("dotnet", ["--version"]);
   capture("rustc", ["-V"]);
+  capture("cargo", ["-V"]);
   capture("python3", ["--version"]);
   capture("node", ["--version"]);
   return out;

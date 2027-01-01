@@ -116,7 +116,10 @@ describe("shadow reuse", () => {
       event: "push",
       ref: "refs/heads/main",
       created: "2026-12-31T00:00:00Z",
+      repository: "example/app",
     });
+    const previousRepo = process.env.GITHUB_REPOSITORY;
+    process.env.GITHUB_REPOSITORY = "example/app";
     const tampered = { ...written, run_id: "100" };
     fs.writeFileSync(path.join(dir, "good.json"), JSON.stringify(tampered));
     assert.equal(readRecord(dir, "good"), null);
@@ -128,6 +131,24 @@ describe("shadow reuse", () => {
     });
     assert.equal(decision.prediction, "would-reuse");
     assert.equal(decision.skip, false);
+    writeRecord(dir, {
+      key: "good",
+      result: "success",
+      run_id: "99",
+      run_attempt: 1,
+      commit: "abc",
+      event: "push",
+      ref: "refs/heads/main",
+      created: "2026-12-31T00:00:00Z",
+      repository: "example/app",
+    });
+    process.env.GITHUB_REPOSITORY = "example/other";
+    assert.equal(readRecord(dir, "good"), null);
+    if (previousRepo === undefined) {
+      delete process.env.GITHUB_REPOSITORY;
+    } else {
+      process.env.GITHUB_REPOSITORY = previousRepo;
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

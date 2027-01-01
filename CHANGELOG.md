@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.1
+
+Cargo fail-closed reuse, crate-level affected-test selection, a persistent per-runner local cache, and an optional worker cap.
+
+- `test-select: enforce` now accepts `"language": "cargo"`. A pull request runs the changed crate plus reverse dependents from `cargo metadata`. Anything the selector cannot map confidently runs the full suite: `Cargo.lock`, any `Cargo.toml`, `build.rs`, toolchain files, `.cargo/` config, CI files, a deleted mapped file, a documentation path mixed with another change, a stale or missing map, or a map from another environment. The selection and reason are written to the job summary and `ci-summary.json`.
+- `result-reuse: enforce` on a cargo workspace runs the job unless the declared inputs include `Cargo.toml`, `Cargo.lock`, and any toolchain or `.cargo/config` files. The same fail-closed cases as v0.4.0 still apply: fork pull requests, missing inputs, missing repository identity, tampered records, and never-eligible jobs.
+- Self-hosted `runner-env` keeps cargo `target/` and registry plus uv/pip caches on the runner. Isolated jobs skip the GitHub cache restore and save. Concurrent jobs on one runner claim separate cargo target slots. The cache is bounded and cleaned when it exceeds `cache-max-gb`. Fork pull requests use a scratch cache and do not write the trusted runner cache.
+- `max-workers` caps `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, and `PYTEST_XDIST_AUTO_NUM_WORKERS`. The default is empty, so a caller that leaves it unset keeps today's thread defaults.
+- Pytest selection fails closed on import forms the static resolver cannot map with confidence: `from pkg import *`, `importlib.import_module`, `__import__`, `pytest_plugins` in a conftest or test, and pytest plugin entry points. `import a.b as c`, `from . import x`, and `from .. import x` stay mapped when the resolver can name the module.
+- A conftest `from pkg import *` runs the full suite even when the package `__init__.py` lists a submodule in `__all__` without importing it. A change to that submodule is not treated as a mapped subset.
+- Result reuse rejects a stored record whose `repository` field is missing or does not match the current repository, and the job runs.
+- Defaults stay `off` or empty, so a v0.4.0 caller that leaves the new inputs unset sees no behavior change.
+- Fork detection requires a `pull_request` event, so push, merge-queue, schedule, and dispatch runs warm the persistent cache. Cache maintenance holds `.setup.lock` and skips claimed slots and active overflow directories. Fork pull requests see only their scratch cache. A root cargo package maps `src/`, `tests/`, `benches/`, `examples/`, `Cargo.toml`, and `build.rs`; any other unmapped path runs the full suite. Selected cargo `-p` flags are inserted before `--`. The cargo reuse key also covers `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_TARGET`, `cargo -V`, `rustc -V`, and every member `Cargo.toml`. Repositories that share one runner share the slot-0 `target/` budget.
+
+The maintainer tags `v0.4.1` and moves `v0` after review. This pull request does not create those tags.
+
 ## 0.4.0
 
 Affected-test selection, fail-closed result reuse, and lockfile-keyed self-hosted environments.

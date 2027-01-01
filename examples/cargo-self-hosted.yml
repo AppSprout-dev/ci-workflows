@@ -1,0 +1,28 @@
+# Private cargo workspace on existing self-hosted Linux runners.
+# Copy to .github/workflows/fast-gate.yml. Leave test-select, result-reuse,
+# and max-workers unset until one full-suite run has refreshed the map.
+name: fast-gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  ci:
+    uses: AppSprout-dev/ci-workflows/.github/workflows/fast-gate.yml@v0
+    with:
+      runs-on: '["self-hosted","linux"]'
+      lint-command: cargo clippy --workspace --all-targets -- -D warnings
+      test-command: cargo test --workspace
+      build-command: cargo build --workspace --locked
+      toolchains: rust
+      shell: bash
+      test-select: off
+      result-reuse: off
+      integration-branch: main

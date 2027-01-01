@@ -1760,6 +1760,22 @@ function parseResultReuse(raw) {
   return text;
 }
 
+/**
+ * Empty keeps tool defaults. Any other value must be an integer >= 1.
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseMaxWorkers(raw) {
+  const text = textOf(raw).trim();
+  if (!text) {
+    return "";
+  }
+  if (!/^[1-9][0-9]*$/.test(text)) {
+    throw new Error(`max-workers must be empty or an integer >= 1; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
 module.exports = {
   TRUE_ALIASES,
   FALSE_ALIASES,
@@ -1776,6 +1792,7 @@ module.exports = {
   parseZeroWorkGuard,
   parseTestSelect,
   parseResultReuse,
+  parseMaxWorkers,
   validateProvided,
 };
 
