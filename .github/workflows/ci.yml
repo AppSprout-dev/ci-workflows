@@ -21,11 +21,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
       - name: Install actionlint and shellcheck
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y shellcheck
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
           curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
             | tar -xz actionlint
           sudo mv actionlint /usr/local/bin/actionlint
@@ -36,11 +42,13 @@ jobs:
       - name: Install PowerShell and PSScriptAnalyzer
         run: |
           set -euo pipefail
-          . /etc/os-release
-          curl -fsSL "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/packages-microsoft-prod.deb" -o /tmp/packages-microsoft-prod.deb
-          sudo dpkg -i /tmp/packages-microsoft-prod.deb
-          sudo apt-get update
-          sudo apt-get install -y powershell
+          if ! command -v pwsh >/dev/null 2>&1; then
+            . /etc/os-release
+            curl -fsSL "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/packages-microsoft-prod.deb" -o /tmp/packages-microsoft-prod.deb
+            sudo dpkg -i /tmp/packages-microsoft-prod.deb
+            sudo apt-get update
+            sudo apt-get install -y powershell
+          fi
           pwsh -NoProfile -File tools/psscriptanalyzer.ps1
       - name: Install pytest
         run: python3 -m pip install --user pytest
@@ -314,6 +322,7 @@ jobs:
       build-command: python3 -c "import hello"
       docs-command: test -f README.md
       working-directory: fixtures/tiny-project
+      instance-id: fast-gate
       timeout-minutes: 15
 
   mixed-self-test-ran-heavy:
@@ -334,8 +343,6 @@ jobs:
 
   static-check-pass-self-test:
     name: static-check-pass-self-test
-    needs: fast-gate-self-test
-    if: always()
     uses: ./.github/workflows/fast-gate.yml
     with:
       runs-on: '["ubuntu-latest"]'
@@ -345,6 +352,7 @@ jobs:
       docs-command: test -f app.py
       working-directory: fixtures/static-check-pass
       static-check: enforce
+      instance-id: static-check-pass
       timeout-minutes: 15
 
   static-check-pass-ran-heavy:
@@ -361,8 +369,6 @@ jobs:
 
   build-before-test-self-test:
     name: build-before-test-self-test
-    needs: static-check-pass-self-test
-    if: always()
     uses: ./.github/workflows/fast-gate.yml
     with:
       runs-on: '["ubuntu-latest"]'
@@ -373,6 +379,7 @@ jobs:
       working-directory: fixtures/tiny-project
       build-before-test: true
       shadow-reuse: true
+      instance-id: build-before-test
       timeout-minutes: 15
 
   build-before-test-ran:
@@ -389,8 +396,6 @@ jobs:
 
   history-self-test:
     name: history-self-test
-    needs: build-before-test-self-test
-    if: always()
     uses: ./.github/workflows/fast-gate.yml
     with:
       runs-on: '["ubuntu-latest"]'
@@ -401,6 +406,7 @@ jobs:
       working-directory: fixtures/static-check-pass
       static-check: enforce
       shadow-reuse: true
+      instance-id: history
       timeout-minutes: 15
 
   history-self-test-ran:
@@ -785,10 +791,6 @@ jobs:
 
   zero-work-report-self-test:
     name: zero-work-report-self-test
-    needs:
-      - zero-work-enforce-self-test
-      - history-self-test
-    if: always()
     uses: ./.github/workflows/fast-gate.yml
     with:
       runs-on: '["ubuntu-latest"]'
@@ -797,12 +799,11 @@ jobs:
       docs-command: test -f README.md
       working-directory: fixtures/zero-tests
       zero-work-guard: report
+      instance-id: zero-work-report
       timeout-minutes: 15
 
   zero-work-off-self-test:
     name: zero-work-off-self-test
-    needs: zero-work-report-self-test
-    if: always()
     uses: ./.github/workflows/fast-gate.yml
     with:
       runs-on: '["ubuntu-latest"]'
@@ -810,12 +811,11 @@ jobs:
       test-command: python3 run_tests.py
       docs-command: test -f README.md
       working-directory: fixtures/zero-tests
+      instance-id: zero-work-off
       timeout-minutes: 15
 
   zero-work-allow-self-test:
     name: zero-work-allow-self-test
-    needs: zero-work-off-self-test
-    if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

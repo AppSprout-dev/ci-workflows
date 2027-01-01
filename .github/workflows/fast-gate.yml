@@ -146,6 +146,14 @@ on:
         required: false
         type: string
         default: "30"
+      instance-id:
+        description: >
+          Optional suffix so several calls of this workflow in one run do not
+          share a concurrency group, cache keys, or artifact names. Empty keeps
+          the default names used by a single caller.
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -153,8 +161,12 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: fast-gate-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: fast-gate-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.instance-id != '' && format('-{0}', inputs.instance-id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  ARTIFACT_PREFIX: ${{ inputs.instance-id != '' && format('{0}-', inputs.instance-id) || '' }}
+  CACHE_SCOPE: ${{ inputs.instance-id != '' && format('{0}-', inputs.instance-id) || '' }}
 
 jobs:
   changes:
@@ -252,7 +264,7 @@ jobs:
             ~/.nuget/packages
             ~/.cargo/registry
             ~/.cargo/git
-          key: fast-gate-changes-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/uv.lock', '**/package-lock.json', '**/packages.lock.json') }}
+          key: fast-gate-changes-${{ env.CACHE_SCOPE }}${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/uv.lock', '**/package-lock.json', '**/packages.lock.json') }}
       - name: Install static-check dependencies
         if: inputs.static-check != 'off' && steps.decide.outputs.run_heavy == 'true' && inputs.static-check-install-command != '' && inputs.shell != 'pwsh'
         shell: bash
@@ -280,7 +292,7 @@ jobs:
         if: inputs.static-check != 'off' && steps.decide.outputs.run_heavy == 'true' && always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: static-check
+          name: ${{ env.ARTIFACT_PREFIX }}static-check
           path: ${{ inputs.working-directory }}/static-check.json
           if-no-files-found: warn
       - name: Release local cache slot
@@ -333,7 +345,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: junit-docs
+          name: ${{ env.ARTIFACT_PREFIX }}junit-docs
           path: ${{ runner.temp }}/junit.xml
           if-no-files-found: warn
       - name: Job summary
@@ -384,7 +396,7 @@ jobs:
             ~/.nuget/packages
             ~/.cargo/registry
             ~/.cargo/git
-          key: fast-gate-lint-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/uv.lock', '**/package-lock.json', '**/packages.lock.json') }}
+          key: fast-gate-lint-${{ env.CACHE_SCOPE }}${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/uv.lock', '**/package-lock.json', '**/packages.lock.json') }}
       - name: Shadow reuse prediction
         if: inputs.shadow-reuse == true
         uses: ./.ci-workflows/actions/shadow-reuse
@@ -467,7 +479,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: fast-gate-test-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/uv.lock', '**/package-lock.json', '**/packages.lock.json') }}
+          key: fast-gate-test-${{ env.CACHE_SCOPE }}${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/uv.lock', '**/package-lock.json', '**/packages.lock.json') }}
       - name: Restore selection map and reuse records
         if: (inputs.test-select != 'off' || inputs.result-reuse != 'off') && steps.runner_env.outputs.isolated != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -475,9 +487,9 @@ jobs:
           path: |
             ${{ inputs.working-directory }}/.ci/test-select-map.json
             ${{ runner.temp }}/result-reuse
-          key: fast-gate-select-${{ runner.os }}-${{ github.sha }}
+          key: fast-gate-select-${{ env.CACHE_SCOPE }}${{ runner.os }}-${{ github.sha }}
           restore-keys: |
-            fast-gate-select-${{ runner.os }}-
+            fast-gate-select-${{ env.CACHE_SCOPE }}${{ runner.os }}-
       - name: Restore isolated selection map
         if: inputs.test-select != 'off' && steps.runner_env.outputs.isolated == 'true'
         shell: bash
@@ -629,28 +641,28 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: junit-test
+          name: ${{ env.ARTIFACT_PREFIX }}junit-test
           path: ${{ runner.temp }}/junit.xml
           if-no-files-found: warn
       - name: Upload work count
         if: always() && inputs.zero-work-guard != 'off'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: work-count-test
+          name: ${{ env.ARTIFACT_PREFIX }}work-count-test
           path: ${{ runner.temp }}/work-count-test.json
           if-no-files-found: ${{ inputs.zero-work-guard == 'enforce' && 'error' || 'warn' }}
       - name: Upload test selection
         if: always() && inputs.test-select != 'off'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-select
+          name: ${{ env.ARTIFACT_PREFIX }}test-select
           path: ${{ inputs.working-directory }}/test-select.json
           if-no-files-found: warn
       - name: Upload result reuse
         if: always() && inputs.result-reuse != 'off'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: result-reuse
+          name: ${{ env.ARTIFACT_PREFIX }}result-reuse
           path: ${{ inputs.working-directory }}/result-reuse.json
           if-no-files-found: warn
       - name: Release local cache slot
@@ -711,7 +723,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: fast-gate-build-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/uv.lock', '**/package-lock.json', '**/packages.lock.json') }}
+          key: fast-gate-build-${{ env.CACHE_SCOPE }}${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/uv.lock', '**/package-lock.json', '**/packages.lock.json') }}
       - name: Shadow reuse prediction
         if: inputs.shadow-reuse == true
         uses: ./.ci-workflows/actions/shadow-reuse
@@ -798,7 +810,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: fast-gate-test-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/uv.lock', '**/package-lock.json', '**/packages.lock.json') }}
+          key: fast-gate-test-${{ env.CACHE_SCOPE }}${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/uv.lock', '**/package-lock.json', '**/packages.lock.json') }}
       - name: Shadow reuse prediction
         if: inputs.shadow-reuse == true
         uses: ./.ci-workflows/actions/shadow-reuse
@@ -845,14 +857,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: junit-test
+          name: ${{ env.ARTIFACT_PREFIX }}junit-test
           path: ${{ runner.temp }}/junit.xml
           if-no-files-found: warn
       - name: Upload work count
         if: always() && inputs.zero-work-guard != 'off'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: work-count-test-after-build
+          name: ${{ env.ARTIFACT_PREFIX }}work-count-test-after-build
           path: ${{ runner.temp }}/work-count-test-after-build.json
           if-no-files-found: ${{ inputs.zero-work-guard == 'enforce' && 'error' || 'warn' }}
       - name: Release local cache slot
@@ -891,7 +903,7 @@ jobs:
         if: inputs.zero-work-guard != 'off'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: work-count-*
+          pattern: ${{ env.ARTIFACT_PREFIX }}work-count-*
           path: work-count-artifacts
           merge-multiple: false
       - name: Require every Tier 1 job to pass or skip intentionally
@@ -927,33 +939,51 @@ jobs:
       - name: Download JUnit artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: junit-*
-          path: junit-artifacts
+          pattern: ${{ env.ARTIFACT_PREFIX }}junit-*
+          path: junit-artifacts-downloaded
           merge-multiple: false
+      - name: Place JUnit artifacts in the summary layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p junit-artifacts
+          if [ -d junit-artifacts-downloaded ]; then
+            for dir in junit-artifacts-downloaded/*; do
+              [ -d "$dir" ] || continue
+              base="$(basename "$dir")"
+              dest="$base"
+              case "$base" in
+                *junit-docs) dest="junit-docs" ;;
+                *junit-test) dest="junit-test" ;;
+              esac
+              mkdir -p "junit-artifacts/${dest}"
+              cp -R "${dir}/." "junit-artifacts/${dest}/"
+            done
+          fi
       - name: Download static-check report
         if: needs.changes.outputs.static_check != 'off' && needs.changes.outputs.static_check != 'skipped-docs-only' && needs.changes.outputs.static_check != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: static-check
+          name: ${{ env.ARTIFACT_PREFIX }}static-check
           path: static-check-artifact
       - name: Download work-count artifacts
         if: inputs.zero-work-guard != 'off'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: work-count-*
+          pattern: ${{ env.ARTIFACT_PREFIX }}work-count-*
           path: work-count-artifacts
           merge-multiple: false
       - name: Download test selection
         if: inputs.test-select != 'off'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: test-select
+          name: ${{ env.ARTIFACT_PREFIX }}test-select
           path: test-select-artifact
       - name: Download result reuse
         if: inputs.result-reuse != 'off'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: result-reuse
+          name: ${{ env.ARTIFACT_PREFIX }}result-reuse
           path: result-reuse-artifact
       - name: Write ci-summary.json
         uses: ./.ci-workflows/actions/ci-summary
@@ -973,6 +1003,6 @@ jobs:
       - name: Upload ci-summary.json
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-summary
+          name: ${{ env.ARTIFACT_PREFIX }}ci-summary
           path: ci-summary.json
           if-no-files-found: error
