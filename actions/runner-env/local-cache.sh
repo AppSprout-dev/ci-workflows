@@ -20,10 +20,130 @@ lock_cache_root() {
   fi
 }
 
+process_start_id() {
+  local pid="$1"
+  if [ -z "${pid}" ] || [ ! -r "/proc/${pid}/stat" ]; then
+    return 0
+  fi
+  sed 's/.*) //' "/proc/${pid}/stat" 2>/dev/null | awk '{print $20}'
+}
+
+claim_owner_pid() {
+  local pid="$$"
+  local parent cmd
+  while [ -n "${pid}" ] && [ "${pid}" -gt 1 ]; do
+    cmd="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+    case "${cmd}" in
+      *Runner.Worker*|*runner.worker*)
+        printf '%s' "${pid}"
+        return 0
+        ;;
+    esac
+    parent="$(awk '/^PPid:/ { print $2 }' "/proc/${pid}/status" 2>/dev/null || true)"
+    if [ -z "${parent}" ] || [ "${parent}" -le 1 ]; then
+      break
+    fi
+    pid="${parent}"
+  done
+  if [ -n "${PPID:-}" ] && [ "${PPID}" -gt 1 ]; then
+    printf '%s' "${PPID}"
+    return 0
+  fi
+  printf '%s' "$$"
+}
+
+claim_owner_line() {
+  local now="$1"
+  local pid start
+  pid="$(claim_owner_pid)"
+  start="$(process_start_id "${pid}")"
+  printf '%s %s %s %s %s\n' "${GITHUB_RUN_ID:-local}" "${GITHUB_JOB:-job}" "${now}" "${pid}" "${start:-0}"
+}
+
+owner_is_live() {
+  local owner_file="$1"
+  local started pid start now current
+  if [ ! -f "${owner_file}" ]; then
+    return 1
+  fi
+  started="$(awk '{print $3}' "${owner_file}" 2>/dev/null || true)"
+  pid="$(awk '{print $4}' "${owner_file}" 2>/dev/null || true)"
+  start="$(awk '{print $5}' "${owner_file}" 2>/dev/null || true)"
+  now="$(date +%s)"
+  if [ -n "${pid}" ] && [ "${pid}" -gt 1 ] 2>/dev/null; then
+    if [ -d "/proc/${pid}" ] || kill -0 "${pid}" 2>/dev/null; then
+      current="$(process_start_id "${pid}")"
+      if [ -z "${start}" ] || [ "${start}" = "0" ] || [ -z "${current}" ] || [ "${current}" = "${start}" ]; then
+        return 0
+      fi
+    fi
+    return 1
+  fi
+  if [ -n "${started}" ] && [ $((now - started)) -le 21600 ]; then
+    return 0
+  fi
+  return 1
+}
+
+expire_stale_claims() {
+  local cache_root="$1"
+  local claims="${cache_root}/target-claims"
+  local claim
+  if [ ! -d "${claims}" ]; then
+    return 0
+  fi
+  for claim in "${claims}"/*; do
+    [ -e "${claim}" ] || continue
+    if owner_is_live "${claim}/owner"; then
+      continue
+    fi
+    rm -rf "${claim}"
+  done
+}
+
+collect_abandoned_scratch() {
+  local cache_root="$1"
+  local scratch="${cache_root}/untrusted"
+  local dir now mtime
+  if [ ! -d "${scratch}" ]; then
+    return 0
+  fi
+  now="$(date +%s)"
+  for dir in "${scratch}"/*; do
+    [ -e "${dir}" ] || continue
+    if [ -f "${dir}/owner" ] && owner_is_live "${dir}/owner"; then
+      continue
+    fi
+    if [ ! -f "${dir}/owner" ]; then
+      mtime="$(stat -c %Y "${dir}" 2>/dev/null || echo 0)"
+      if [ -n "${mtime}" ] && [ $((now - mtime)) -le 21600 ]; then
+        continue
+      fi
+    fi
+    rm -rf "${dir}"
+  done
+}
+
+write_scratch_owner() {
+  local scratch="$1"
+  local now
+  now="$(date +%s)"
+  mkdir -p "${scratch}"
+  claim_owner_line "${now}" > "${scratch}/owner"
+}
+
 slot_is_claimed() {
   local cache_root="$1"
   local slot="$2"
-  [ -d "${cache_root}/target-claims/slot-${slot}" ]
+  local claim="${cache_root}/target-claims/slot-${slot}"
+  if [ ! -d "${claim}" ]; then
+    return 1
+  fi
+  if owner_is_live "${claim}/owner"; then
+    return 0
+  fi
+  rm -rf "${claim}"
+  return 1
 }
 
 overflow_is_active() {
@@ -31,49 +151,42 @@ overflow_is_active() {
   local dir_name="$2"
   local slot="${dir_name#target-}"
   local claim="${cache_root}/target-claims/${slot}"
-  local started now
   if [ ! -d "${claim}" ]; then
     return 1
   fi
-  if [ -f "${claim}/owner" ]; then
-    started="$(awk '{print $3}' "${claim}/owner" 2>/dev/null || true)"
-    now="$(date +%s)"
-    if [ -n "${started}" ] && [ $((now - started)) -gt 21600 ]; then
-      rm -rf "${claim}"
-      return 1
-    fi
+  if owner_is_live "${claim}/owner"; then
+    return 0
   fi
-  return 0
+  rm -rf "${claim}"
+  return 1
 }
 
 claim_target_slot() {
   local cache_root="$1"
   local claims="${cache_root}/target-claims"
   mkdir -p "${claims}"
-  local i claim started now overflow
+  expire_stale_claims "${cache_root}"
+  local i claim now overflow
   now="$(date +%s)"
   for i in 0 1 2 3; do
     claim="${claims}/slot-${i}"
     if mkdir "${claim}" 2>/dev/null; then
-      printf '%s %s %s\n' "${GITHUB_RUN_ID:-local}" "${GITHUB_JOB:-job}" "${now}" > "${claim}/owner"
+      claim_owner_line "${now}" > "${claim}/owner"
       printf '%s' "${i}"
       return 0
     fi
-    if [ -f "${claim}/owner" ]; then
-      started="$(awk '{print $3}' "${claim}/owner" 2>/dev/null || true)"
-      if [ -n "${started}" ] && [ $((now - started)) -gt 21600 ]; then
-        rm -rf "${claim}"
-        if mkdir "${claim}" 2>/dev/null; then
-          printf '%s %s %s\n' "${GITHUB_RUN_ID:-local}" "${GITHUB_JOB:-job}" "${now}" > "${claim}/owner"
-          printf '%s' "${i}"
-          return 0
-        fi
+    if [ -d "${claim}" ] && ! owner_is_live "${claim}/owner"; then
+      rm -rf "${claim}"
+      if mkdir "${claim}" 2>/dev/null; then
+        claim_owner_line "${now}" > "${claim}/owner"
+        printf '%s' "${i}"
+        return 0
       fi
     fi
   done
   overflow="overflow-${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-job}"
   mkdir -p "${claims}/${overflow}"
-  printf '%s %s %s\n' "${GITHUB_RUN_ID:-local}" "${GITHUB_JOB:-job}" "${now}" > "${claims}/${overflow}/owner"
+  claim_owner_line "${now}" > "${claims}/${overflow}/owner"
   printf '%s' "${overflow}"
 }
 
@@ -121,6 +234,8 @@ maintain_local_cache() {
   if [ ! -d "${cache_root}" ]; then
     return 0
   fi
+  expire_stale_claims "${cache_root}"
+  collect_abandoned_scratch "${cache_root}"
   local max_bytes=$((max_gb * 1024 * 1024 * 1024))
   local size
   size="$(cache_bytes "${cache_root}")"

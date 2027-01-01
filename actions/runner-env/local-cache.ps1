@@ -11,26 +11,187 @@ function Get-CacheBytes {
     return $sum
 }
 
+function Test-IsSharingViolation {
+    param($ErrorRecord)
+    $ex = $ErrorRecord.Exception
+    while ($null -ne $ex) {
+        if ($ex -is [System.IO.IOException]) { return $true }
+        $ex = $ex.InnerException
+    }
+    return $false
+}
+
 function Enter-CacheLock {
     param([string]$CacheRoot)
     if (-not (Test-Path -LiteralPath $CacheRoot)) {
         New-Item -ItemType Directory -Path $CacheRoot | Out-Null
     }
     $lockPath = Join-Path $CacheRoot '.setup.lock'
-    $deadline = [DateTime]::UtcNow.AddMinutes(10)
     while ($true) {
         try {
             return [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
         } catch {
-            if ([DateTime]::UtcNow -gt $deadline) { throw }
+            if (-not (Test-IsSharingViolation $_)) { throw }
             Start-Sleep -Milliseconds 200
         }
     }
 }
 
+function Get-ProcessStartId {
+    param([int]$ProcessId)
+    try {
+        $proc = Get-Process -Id $ProcessId -ErrorAction Stop
+        return $proc.StartTime.ToUniversalTime().Ticks.ToString()
+    } catch {
+        return ''
+    }
+}
+
+function Get-UnixParentPid {
+    param([int]$ProcessId)
+    $statusPath = "/proc/{0}/status" -f $ProcessId
+    if (-not (Test-Path -LiteralPath $statusPath)) { return 0 }
+    foreach ($line in Get-Content -LiteralPath $statusPath) {
+        if ($line -match '^PPid:\s+(\d+)') { return [int]$Matches[1] }
+    }
+    return 0
+}
+
+function Get-ClaimOwnerPid {
+    $currentId = $PID
+    $seen = @{}
+    if (Test-Path -LiteralPath '/proc') {
+        while ($currentId -gt 1 -and -not $seen.ContainsKey($currentId)) {
+            $seen[$currentId] = $true
+            $cmdPath = "/proc/{0}/cmdline" -f $currentId
+            if (Test-Path -LiteralPath $cmdPath) {
+                $cmd = [IO.File]::ReadAllText($cmdPath).Replace([char]0, ' ')
+                if ($cmd -match 'Runner\.Worker|runner\.worker') {
+                    return [int]$currentId
+                }
+            }
+            $parent = Get-UnixParentPid -ProcessId $currentId
+            if ($parent -le 1) { break }
+            $currentId = $parent
+        }
+    } else {
+        while ($currentId -gt 0 -and -not $seen.ContainsKey($currentId)) {
+            $seen[$currentId] = $true
+            $proc = $null
+            try {
+                $proc = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId={0}" -f $currentId) -ErrorAction Stop
+            } catch {
+                break
+            }
+            if ($null -eq $proc) { break }
+            if ([string]$proc.Name -match 'Runner\.Worker') {
+                return [int]$proc.ProcessId
+            }
+            if (-not $proc.ParentProcessId -or [int]$proc.ParentProcessId -le 0) { break }
+            $currentId = [int]$proc.ParentProcessId
+        }
+        try {
+            $self = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId={0}" -f $PID) -ErrorAction Stop
+            if ($self -and $self.ParentProcessId -gt 0) {
+                return [int]$self.ParentProcessId
+            }
+        } catch {
+        }
+    }
+    try {
+        $selfProc = Get-Process -Id $PID -ErrorAction Stop
+        if ($selfProc.Parent -and $selfProc.Parent.Id -gt 0) {
+            return [int]$selfProc.Parent.Id
+        }
+    } catch {
+    }
+    return $PID
+}
+
+function Get-ClaimOwnerLine {
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $ownerPid = Get-ClaimOwnerPid
+    $start = Get-ProcessStartId -ProcessId $ownerPid
+    if ([string]::IsNullOrWhiteSpace($start)) { $start = '0' }
+    $run = if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'local' }
+    $job = if ($env:GITHUB_JOB) { $env:GITHUB_JOB } else { 'job' }
+    return ("{0} {1} {2} {3} {4}" -f $run, $job, $now, $ownerPid, $start)
+}
+
+function Test-OwnerLive {
+    param([string]$OwnerFile)
+    if (-not (Test-Path -LiteralPath $OwnerFile)) { return $false }
+    $parts = (Get-Content -LiteralPath $OwnerFile -Raw).Trim().Split(' ')
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    if ($parts.Length -ge 4) {
+        $ownerPid = 0
+        [void][int]::TryParse($parts[3], [ref]$ownerPid)
+        if ($ownerPid -gt 0) {
+            try {
+                $proc = Get-Process -Id $ownerPid -ErrorAction Stop
+                if ($parts.Length -ge 5 -and $parts[4] -ne '0') {
+                    $start = $proc.StartTime.ToUniversalTime().Ticks.ToString()
+                    if ($start -ne $parts[4]) { return $false }
+                }
+                return $true
+            } catch {
+                return $false
+            }
+        }
+    }
+    if ($parts.Length -ge 3) {
+        $started = 0
+        [void][int64]::TryParse($parts[2], [ref]$started)
+        if ($started -gt 0 -and ($now - $started) -le 21600) { return $true }
+    }
+    return $false
+}
+
+function Remove-StaleClaims {
+    param([string]$CacheRoot)
+    $claims = Join-Path $CacheRoot 'target-claims'
+    if (-not (Test-Path -LiteralPath $claims)) { return }
+    Get-ChildItem -LiteralPath $claims -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        $ownerFile = Join-Path $_.FullName 'owner'
+        if (-not (Test-OwnerLive -OwnerFile $ownerFile)) {
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Remove-AbandonedScratch {
+    param([string]$CacheRoot)
+    $scratch = Join-Path $CacheRoot 'untrusted'
+    if (-not (Test-Path -LiteralPath $scratch)) { return }
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    Get-ChildItem -LiteralPath $scratch -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        $ownerFile = Join-Path $_.FullName 'owner'
+        if ((Test-Path -LiteralPath $ownerFile) -and (Test-OwnerLive -OwnerFile $ownerFile)) {
+            return
+        }
+        if (-not (Test-Path -LiteralPath $ownerFile)) {
+            $mtime = [DateTimeOffset]::new($_.LastWriteTimeUtc).ToUnixTimeSeconds()
+            if (($now - $mtime) -le 21600) { return }
+        }
+        Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Write-ScratchOwner {
+    param([string]$Scratch)
+    if (-not (Test-Path -LiteralPath $Scratch)) {
+        New-Item -ItemType Directory -Path $Scratch | Out-Null
+    }
+    Set-Content -LiteralPath (Join-Path $Scratch 'owner') -Value (Get-ClaimOwnerLine) -Encoding ascii
+}
+
 function Test-SlotClaimed {
     param([string]$CacheRoot, [string]$Slot)
-    return Test-Path -LiteralPath (Join-Path $CacheRoot ("target-claims/slot-{0}" -f $Slot))
+    $claim = Join-Path $CacheRoot ("target-claims/slot-{0}" -f $Slot)
+    if (-not (Test-Path -LiteralPath $claim)) { return $false }
+    if (Test-OwnerLive -OwnerFile (Join-Path $claim 'owner')) { return $true }
+    Remove-Item -LiteralPath $claim -Recurse -Force -ErrorAction SilentlyContinue
+    return $false
 }
 
 function Test-OverflowActive {
@@ -38,20 +199,9 @@ function Test-OverflowActive {
     $slot = $DirName -replace '^target-', ''
     $claim = Join-Path $CacheRoot ("target-claims/{0}" -f $slot)
     if (-not (Test-Path -LiteralPath $claim)) { return $false }
-    $ownerFile = Join-Path $claim 'owner'
-    if (Test-Path -LiteralPath $ownerFile) {
-        $parts = (Get-Content -LiteralPath $ownerFile -Raw).Trim().Split(' ')
-        if ($parts.Length -ge 3) {
-            $started = 0
-            [void][int64]::TryParse($parts[2], [ref]$started)
-            $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-            if ($started -gt 0 -and ($now - $started) -gt 21600) {
-                Remove-Item -LiteralPath $claim -Recurse -Force -ErrorAction SilentlyContinue
-                return $false
-            }
-        }
-    }
-    return $true
+    if (Test-OwnerLive -OwnerFile (Join-Path $claim 'owner')) { return $true }
+    Remove-Item -LiteralPath $claim -Recurse -Force -ErrorAction SilentlyContinue
+    return $false
 }
 
 function Claim-TargetSlot {
@@ -60,31 +210,21 @@ function Claim-TargetSlot {
     if (-not (Test-Path -LiteralPath $claims)) {
         New-Item -ItemType Directory -Path $claims | Out-Null
     }
-    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    Remove-StaleClaims -CacheRoot $CacheRoot
     foreach ($i in 0, 1, 2, 3) {
         $claim = Join-Path $claims ("slot-{0}" -f $i)
         try {
             New-Item -ItemType Directory -Path $claim -ErrorAction Stop | Out-Null
-            $owner = "{0} {1} {2}" -f $(if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'local' }), $(if ($env:GITHUB_JOB) { $env:GITHUB_JOB } else { 'job' }), $now
-            Set-Content -LiteralPath (Join-Path $claim 'owner') -Value $owner -Encoding ascii
+            Set-Content -LiteralPath (Join-Path $claim 'owner') -Value (Get-ClaimOwnerLine) -Encoding ascii
             return [string]$i
         } catch {
-            $ownerFile = Join-Path $claim 'owner'
-            if (Test-Path -LiteralPath $ownerFile) {
-                $parts = (Get-Content -LiteralPath $ownerFile -Raw).Trim().Split(' ')
-                if ($parts.Length -ge 3) {
-                    $started = 0
-                    [void][int64]::TryParse($parts[2], [ref]$started)
-                    if ($started -gt 0 -and ($now - $started) -gt 21600) {
-                        Remove-Item -LiteralPath $claim -Recurse -Force -ErrorAction SilentlyContinue
-                        try {
-                            New-Item -ItemType Directory -Path $claim -ErrorAction Stop | Out-Null
-                            $owner = "{0} {1} {2}" -f $(if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'local' }), $(if ($env:GITHUB_JOB) { $env:GITHUB_JOB } else { 'job' }), $now
-                            Set-Content -LiteralPath (Join-Path $claim 'owner') -Value $owner -Encoding ascii
-                            return [string]$i
-                        } catch {
-                        }
-                    }
+            if ((Test-Path -LiteralPath $claim) -and -not (Test-OwnerLive -OwnerFile (Join-Path $claim 'owner'))) {
+                Remove-Item -LiteralPath $claim -Recurse -Force -ErrorAction SilentlyContinue
+                try {
+                    New-Item -ItemType Directory -Path $claim -ErrorAction Stop | Out-Null
+                    Set-Content -LiteralPath (Join-Path $claim 'owner') -Value (Get-ClaimOwnerLine) -Encoding ascii
+                    return [string]$i
+                } catch {
                 }
             }
         }
@@ -96,8 +236,7 @@ function Claim-TargetSlot {
     if (-not (Test-Path -LiteralPath $overflowClaim)) {
         New-Item -ItemType Directory -Path $overflowClaim | Out-Null
     }
-    $owner = "{0} {1} {2}" -f $run, $job, $now
-    Set-Content -LiteralPath (Join-Path $overflowClaim 'owner') -Value $owner -Encoding ascii
+    Set-Content -LiteralPath (Join-Path $overflowClaim 'owner') -Value (Get-ClaimOwnerLine) -Encoding ascii
     return $overflow
 }
 
@@ -126,6 +265,8 @@ function Release-TargetSlot {
 function Maintain-LocalCache {
     param([string]$CacheRoot, [int]$MaxGb = 30)
     if (-not (Test-Path -LiteralPath $CacheRoot)) { return }
+    Remove-StaleClaims -CacheRoot $CacheRoot
+    Remove-AbandonedScratch -CacheRoot $CacheRoot
     $maxBytes = [int64]$MaxGb * 1GB
     $size = Get-CacheBytes $CacheRoot
     if ($size -le $maxBytes) {

@@ -9,6 +9,13 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cache_root="${CI_RUNNER_CACHE_ROOT:-}"
 slot="${CI_CACHE_SLOT:-}"
 max_gb="${CI_CACHE_MAX_GB:-30}"
+released=0
+
+release_claim_on_exit() {
+  if [ "${released}" -eq 0 ] && [ -n "${cache_root}" ] && [ -n "${slot}" ]; then
+    release_target_slot "${cache_root}" "${slot}" || true
+  fi
+}
 
 if [ -z "${cache_root}" ]; then
   echo "release-cache: no isolated cache root; nothing to release"
@@ -21,7 +28,9 @@ if [ "${slot}" = "fork" ] || [[ "${cache_root}" == *"/untrusted/"* ]]; then
   exit 0
 fi
 
+trap release_claim_on_exit EXIT
 lock_cache_root "${cache_root}"
 release_target_slot "${cache_root}" "${slot}"
+released=1
 maintain_local_cache "${cache_root}" "${max_gb}"
 echo "release-cache: released slot=${slot:-none} cache_root=${cache_root}"

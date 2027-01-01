@@ -191,11 +191,9 @@ $cacheRoot = Join-Path $baseCacheRoot $runnerKey
 if (-not (Test-Path -LiteralPath $cacheRoot)) {
     New-Item -ItemType Directory -Path $cacheRoot | Out-Null
 }
-$lockPath = Join-Path $cacheRoot '.setup.lock'
-$script:SetupLock = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $here 'local-cache.ps1')
+$script:SetupLock = Enter-CacheLock -CacheRoot $cacheRoot
 
 $forkScratch = ''
 $cacheSlot = ''
@@ -206,6 +204,7 @@ if (Test-ForkPullRequest) {
     if (-not (Test-Path -LiteralPath $forkScratch)) {
         New-Item -ItemType Directory -Path $forkScratch | Out-Null
     }
+    Write-ScratchOwner -Scratch $forkScratch
     Write-Output ("runner-env: fork pull request uses scratch cache {0} and does not write the trusted runner cache" -f $forkScratch)
 } else {
     $cacheSlot = Claim-TargetSlot -CacheRoot $cacheRoot

@@ -29,11 +29,18 @@ if ($slot -eq 'fork' -or $normalized -like '*/untrusted/*') {
     exit 0
 }
 
-$lock = Enter-CacheLock -CacheRoot $cacheRoot
+$lock = $null
 try {
+    $lock = Enter-CacheLock -CacheRoot $cacheRoot
     Release-TargetSlot -CacheRoot $cacheRoot -Slot $slot
     Maintain-LocalCache -CacheRoot $cacheRoot -MaxGb $maxGb
     Write-Output ("release-cache: released slot={0} cache_root={1}" -f $(if ($slot) { $slot } else { 'none' }), $cacheRoot)
+} catch {
+    try {
+        Release-TargetSlot -CacheRoot $cacheRoot -Slot $slot
+    } catch {
+    }
+    throw
 } finally {
     if ($null -ne $lock) { $lock.Dispose() }
 }
