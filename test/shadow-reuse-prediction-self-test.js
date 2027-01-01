@@ -5,7 +5,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { computeKey, detectToolchains, writeRecord } = require("../lib/reuse");
+const { writeRecord } = require("../lib/reuse");
+const { computeReuseKey } = require("../lib/result-reuse");
 
 const ROOT = path.resolve(__dirname, "..");
 
@@ -40,7 +41,7 @@ function main() {
   assert.equal(git(dir, ["rev-parse", "--is-shallow-repository"]), "false");
 
   const repository = process.env.GITHUB_REPOSITORY || "example/app";
-  const key = computeKey({
+  const key = computeReuseKey({
     jobId: "build",
     command: "python3 -c \"import app\"",
     inputs: ["app.py"],
@@ -48,7 +49,7 @@ function main() {
     reuseConfigPath: ".ci/reuse.json",
     workflowPath: ".github/workflows/fast-gate.yml",
     ciWorkflowsSha: "abc",
-    toolchains: detectToolchains(),
+    extra: {},
     repository,
   });
   const recordDir = path.join(dir, "records");
@@ -79,6 +80,7 @@ function main() {
       "INPUT_BASE-SHA": base,
       "INPUT_RECORD-DIR": recordDir,
       "INPUT_CI-WORKFLOWS-SHA": "abc",
+      "INPUT_EXTRA-JSON": "{}",
     },
   });
   if (ran.status !== 0) {

@@ -10,6 +10,8 @@ Release cargo target slots at job end, count cargo tests for the zero-work guard
 - Cargo test selection keeps the caller's original quoting when it rewrites `--workspace`. A double-quoted `"$FILTER"` still expands; a single-quoted `'$FILTER'` stays literal.
 - A cargo target claim stays live for the job even when `Runner.Worker` is not an ancestor of setup. The post step still releases the slot at job end. Crash recovery still expires a claim whose owner is gone.
 - A v0.4.1 pid-less claim is released when no matching runner worker is live. If that cannot be proved, the claim stays until the previous 6-hour age limit, so a live slot is not stolen.
+- Release `N` accepts artifacts written by release `N-1`, so a `@v0` move mid-run does not break work-count files, reuse records, selection output, or ci-summary inputs. Malformed artifacts still fail closed.
+- `shadow-reuse` hashes the same `extra-json` object as `result-reuse`, including the empty object when the input is unset. The same declared inputs now produce the same key.
 
 The maintainer tags `v0.4.3` and moves `v0` after review. This change does not create those tags.
 

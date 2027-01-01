@@ -41,6 +41,7 @@ This first release does not consume caller secrets inside the shared workflows. 
 
 - `@v0` follows the latest v0.x tag. Use this for normal callers.
 - A full commit SHA is strict pinning. Use this when a repository must not move until someone updates the SHA on purpose.
+- Release `N` accepts artifacts written by release `N-1`. See [docs/cross-version.md](docs/cross-version.md).
 
 ```yaml
 uses: AppSprout-dev/ci-workflows/.github/workflows/fast-gate.yml@0123456789abcdef0123456789abcdef01234567
@@ -196,6 +197,7 @@ Path filtering uses [dorny/paths-filter](https://github.com/dorny/paths-filter),
 - [examples/cargo-nightly.yml](examples/cargo-nightly.yml)
 - [docs/migrate-pytest-caller.md](docs/migrate-pytest-caller.md)
 - [docs/migrate-cargo-caller.md](docs/migrate-cargo-caller.md)
+- [docs/cross-version.md](docs/cross-version.md)
 
 ## Developing this repository
 

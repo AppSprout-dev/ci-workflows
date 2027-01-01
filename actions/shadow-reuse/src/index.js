@@ -5,13 +5,12 @@ const path = require("node:path");
 const core = require("../../../lib/action");
 const { errorMessage } = require("../../../lib/errors");
 const {
-  computeKey,
   eligibility,
   readRecord,
   shadowDecision,
   configChanged,
-  detectToolchains,
 } = require("../../../lib/reuse");
+const { computeReuseKey } = require("../../../lib/result-reuse");
 
 /**
  * @param {string} filePath
@@ -36,7 +35,13 @@ async function run() {
   const workflowPath = core.getInput("workflow-path") || ".github/workflows/fast-gate.yml";
   const baseSha = core.getInput("base-sha") || "";
   const kind = core.getInput("kind") || jobId;
+  const extraRaw = core.getInput("extra-json") || "";
   try {
+    /** @type {Record<string, unknown>} */
+    let extra = {};
+    if (extraRaw) {
+      extra = JSON.parse(extraRaw);
+    }
     const config = readReuseConfig(path.resolve(workdir, configPath));
     const job = (config.jobs && config.jobs[jobId]) || { inputs: [] };
     const eligible = eligibility(jobId, {
@@ -47,7 +52,7 @@ async function run() {
     });
     let decision = { prediction: "would-run", reason: eligible.reason, skip: false };
     if (eligible.eligible) {
-      const key = computeKey({
+      const key = computeReuseKey({
         jobId,
         command,
         args: Array.isArray(job.args) ? job.args : [],
@@ -56,8 +61,8 @@ async function run() {
         reuseConfigPath: configPath,
         workflowPath,
         ciWorkflowsSha: core.getInput("ci-workflows-sha") || process.env.GITHUB_SHA || "",
-        toolchains: detectToolchains(),
         envNames: Array.isArray(job.env) ? job.env : [],
+        extra,
       });
       const record = readRecord(recordDir, key.key);
       const changed = configChanged(workdir, baseSha, [configPath, workflowPath, ...(job.inputs || [])]);

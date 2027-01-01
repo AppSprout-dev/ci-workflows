@@ -406,6 +406,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          extra-json: "{}"
       - name: Lint
         if: inputs.shell != 'pwsh'
         shell: bash
@@ -523,6 +524,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          extra-json: ${{ inputs.test-select != 'off' && format('{{"mode":"{0}","args":"{1}"}}', steps.test_select.outputs.mode, steps.test_select.outputs.args) || '{}' }}
       - name: Look up a passing result
         id: reuse
         if: inputs.result-reuse != 'off'
@@ -756,6 +758,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          extra-json: "{}"
       - name: Build
         if: inputs.shell != 'pwsh'
         shell: bash
@@ -843,6 +846,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          extra-json: "{}"
       - name: Clear stale test reports
         if: inputs.zero-work-guard != 'off'
         uses: ./.ci-workflows/actions/work-count
