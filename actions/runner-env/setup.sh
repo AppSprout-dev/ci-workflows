@@ -26,6 +26,39 @@ python_version="${INPUT_PYTHON_VERSION:-3.12}"
 dotnet_channel="${INPUT_DOTNET_CHANNEL:-8.0}"
 rust_components="${INPUT_RUST_COMPONENTS:-}"
 force_isolation="$(parse_bool force-isolation "${INPUT_FORCE_ISOLATION:-false}")"
+max_workers="${INPUT_MAX_WORKERS:-}"
+cache_max_gb="${INPUT_CACHE_MAX_GB:-30}"
+
+if [ -n "${max_workers}" ]; then
+  if ! [[ "${max_workers}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "runner-env: max-workers must be empty or an integer >= 1; got '${max_workers}'" >&2
+    exit 1
+  fi
+fi
+if ! [[ "${cache_max_gb}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "runner-env: cache-max-gb must be an integer >= 1; got '${cache_max_gb}'" >&2
+  exit 1
+fi
+
+apply_worker_cap() {
+  if [ -z "${max_workers}" ]; then
+    return 0
+  fi
+  append_env CARGO_BUILD_JOBS "${max_workers}"
+  append_env RUST_TEST_THREADS "${max_workers}"
+  append_env PYTEST_XDIST_AUTO_NUM_WORKERS "${max_workers}"
+  printf 'runner-env: max-workers=%s (CARGO_BUILD_JOBS, RUST_TEST_THREADS, PYTEST_XDIST_AUTO_NUM_WORKERS)\n' "${max_workers}"
+}
+
+is_fork_pr() {
+  if [ "${CI_FORK_PR:-}" = "true" ]; then
+    return 0
+  fi
+  if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [ -n "${GITHUB_HEAD_REF_REPO:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ "${GITHUB_HEAD_REF_REPO}" != "${GITHUB_REPOSITORY}" ]; then
+    return 0
+  fi
+  return 1
+}
 
 append_env() {
   local key="$1"
@@ -111,10 +144,14 @@ if [ "${force_isolation}" -eq 0 ] && [ "${runner_env}" = "github-hosted" ]; then
   if [ "${want_dotnet}" -eq 0 ] || have_cmd dotnet; then
     dotnet_ready="true"
   fi
+  apply_worker_cap
   write_output isolated "false"
   write_output warm "false"
   write_output runner_key ""
   write_output cache_root ""
+  write_output local_cache "false"
+  write_output github_cache "true"
+  write_output cache_slot ""
   write_output rust_ready "${rust_ready}"
   write_output python_ready "${python_ready}"
   write_output node_ready "${node_ready}"
@@ -142,6 +179,19 @@ lock_file="${cache_root}/.setup.lock"
 exec 9>"${lock_file}"
 if command -v flock >/dev/null 2>&1; then
   flock -x 9
+fi
+
+# shellcheck source=actions/runner-env/local-cache.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/local-cache.sh"
+
+fork_scratch=""
+cache_slot=""
+if is_fork_pr; then
+  fork_scratch="${cache_root}/untrusted/${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-job}"
+  mkdir -p "${fork_scratch}"
+  printf 'runner-env: fork pull request uses scratch cache %s and does not write the trusted runner cache\n' "${fork_scratch}"
+else
+  cache_slot="$(claim_target_slot "${cache_root}")"
 fi
 
 lockfile_key() {
@@ -186,24 +236,42 @@ if [ "${want_rust}" -eq 1 ] && rust_usable_on_path; then
   printf 'runner-env: existing Rust is usable with the runner original environment\n'
 fi
 
-CARGO_HOME="${cache_root}/cargo"
-RUSTUP_HOME="${cache_root}/rustup"
-CARGO_TARGET_DIR="${cache_root}/target"
-UV_CACHE_DIR="${cache_root}/uv-cache"
+if [ -n "${fork_scratch}" ]; then
+  CARGO_HOME="${fork_scratch}/cargo"
+  CARGO_TARGET_DIR="${fork_scratch}/target"
+  UV_CACHE_DIR="${fork_scratch}/uv-cache"
+  PIP_CACHE_DIR="${fork_scratch}/pip"
+else
+  CARGO_HOME="${cache_root}/cargo"
+  if [ "${cache_slot}" = "0" ]; then
+    CARGO_TARGET_DIR="${cache_root}/target"
+  elif [[ "${cache_slot}" =~ ^[1-3]$ ]]; then
+    CARGO_TARGET_DIR="${cache_root}/target-slot-${cache_slot}"
+  else
+    CARGO_TARGET_DIR="${cache_root}/target-${cache_slot}"
+  fi
+  UV_CACHE_DIR="${cache_root}/uv-cache"
+  PIP_CACHE_DIR="${cache_root}/pip"
+fi
+if [ -n "${fork_scratch}" ]; then
+  tool_root="${fork_scratch}"
+else
+  tool_root="${cache_root}"
+fi
+RUSTUP_HOME="${tool_root}/rustup"
 venv_key="$(lockfile_key)"
-UV_PROJECT_ENVIRONMENT="${cache_root}/venv-${venv_key}-py${python_version}"
-UV_TOOL_DIR="${cache_root}/uv-tools"
-UV_TOOL_BIN_DIR="${cache_root}/uv-bin"
-UV_PYTHON_INSTALL_DIR="${cache_root}/uv-python"
-PIP_CACHE_DIR="${cache_root}/pip"
-NPM_CONFIG_CACHE="${cache_root}/npm"
-YARN_CACHE_FOLDER="${cache_root}/yarn"
-PNPM_STORE_DIR="${cache_root}/pnpm"
-NUGET_PACKAGES="${cache_root}/nuget"
-NUGET_HTTP_CACHE_PATH="${cache_root}/nuget-http"
-DOTNET_CLI_HOME="${cache_root}/dotnet-home"
-NODE_HOME="${cache_root}/node"
-DOTNET_HOME="${cache_root}/dotnet"
+UV_PROJECT_ENVIRONMENT="${tool_root}/venv-${venv_key}-py${python_version}"
+UV_TOOL_DIR="${tool_root}/uv-tools"
+UV_TOOL_BIN_DIR="${tool_root}/uv-bin"
+UV_PYTHON_INSTALL_DIR="${tool_root}/uv-python"
+NPM_CONFIG_CACHE="${tool_root}/npm"
+YARN_CACHE_FOLDER="${tool_root}/yarn"
+PNPM_STORE_DIR="${tool_root}/pnpm"
+NUGET_PACKAGES="${tool_root}/nuget"
+NUGET_HTTP_CACHE_PATH="${tool_root}/nuget-http"
+DOTNET_CLI_HOME="${tool_root}/dotnet-home"
+NODE_HOME="${tool_root}/node"
+DOTNET_HOME="${tool_root}/dotnet"
 
 mkdir -p \
   "${cache_root}" \
@@ -228,6 +296,10 @@ mkdir -p \
 append_env CI_CACHE_ROOT "${base_cache_root}"
 append_env CI_RUNNER_KEY "${runner_key}"
 append_env CI_RUNNER_CACHE_ROOT "${cache_root}"
+append_env CI_CACHE_SLOT "${cache_slot}"
+append_env CI_CACHE_MAX_GB "${cache_max_gb}"
+append_env CI_LOCAL_CACHE "true"
+apply_worker_cap
 append_env CARGO_HOME "${CARGO_HOME}"
 append_env CARGO_TARGET_DIR "${CARGO_TARGET_DIR}"
 append_env UV_CACHE_DIR "${UV_CACHE_DIR}"
@@ -268,7 +340,7 @@ if [ "${orig_rust_usable}" -eq 1 ] && rust_usable_on_path; then
 else
   # Existing rustup proxies are not usable once isolation remaps their homes,
   # or Rust was never usable. Fall back to the isolated toolchain.
-  append_env RUSTUP_HOME "${cache_root}/rustup"
+  append_env RUSTUP_HOME "${tool_root}/rustup"
 fi
 have_cmd uv && path_had_uv=1
 have_cmd node && path_had_node=1
@@ -282,7 +354,7 @@ if [ "${path_had_dotnet}" -eq 1 ]; then
     "${path_dotnet_source}" "${path_dotnet_version}"
 fi
 
-stamp_file="${cache_root}/.runner-env-stamp"
+stamp_file="${tool_root}/.runner-env-stamp"
 warm="false"
 if [ -f "${stamp_file}" ]; then
   warm="true"
@@ -511,6 +583,10 @@ if [ "${want_dotnet}" -eq 1 ] && [ "${dotnet_ready}" != "true" ]; then
   exit 1
 fi
 
+if [ -z "${fork_scratch}" ]; then
+  maintain_local_cache "${cache_root}" "${cache_max_gb}"
+fi
+
 installs_skipped="false"
 if [ "${installs_done}" -eq 0 ]; then
   installs_skipped="true"
@@ -532,6 +608,9 @@ write_output isolated "true"
 write_output warm "${warm}"
 write_output runner_key "${runner_key}"
 write_output cache_root "${cache_root}"
+write_output local_cache "true"
+write_output github_cache "false"
+write_output cache_slot "${cache_slot}"
 write_output rust_ready "${rust_ready}"
 write_output python_ready "${python_ready}"
 write_output node_ready "${node_ready}"

@@ -205,6 +205,479 @@ module.exports = { getInput, setOutput, setFailed, info, error, summary };
 
 /***/ },
 
+/***/ 389
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+const crypto = __nccwpck_require__(598);
+const fs = __nccwpck_require__(24);
+const path = __nccwpck_require__(760);
+const { spawnSync } = __nccwpck_require__(421);
+const { matchesAny } = __nccwpck_require__(300);
+const { sha256Canonical } = __nccwpck_require__(220);
+
+const MAP_FORMAT_VERSION = 1;
+const CARGO_FULL_SUITE_PATHS = [
+  "Cargo.lock",
+  "**/Cargo.lock",
+  "Cargo.toml",
+  "**/Cargo.toml",
+  "**/build.rs",
+  "rust-toolchain",
+  "rust-toolchain.toml",
+  "**/rust-toolchain",
+  "**/rust-toolchain.toml",
+  ".cargo/**",
+  "**/.cargo/**",
+  ".github/**",
+  ".ci/**",
+  "Makefile",
+  "**/Makefile",
+];
+
+/**
+ * @param {string} filePath
+ * @returns {string}
+ */
+function sha256File(filePath) {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+/**
+ * @returns {{ os: string, arch: string, rustc: string, cargo: string }}
+ */
+function detectCargoEnvironment() {
+  const rustc = spawnSync("rustc", ["-V"], { encoding: "utf8" });
+  const cargo = spawnSync("cargo", ["-V"], { encoding: "utf8" });
+  return {
+    os: process.platform,
+    arch: process.arch,
+    rustc: rustc.status === 0 ? String(rustc.stdout || rustc.stderr || "").trim() : "",
+    cargo: cargo.status === 0 ? String(cargo.stdout || cargo.stderr || "").trim() : "",
+  };
+}
+
+/**
+ * @param {string} workdir
+ * @returns {{ ok: boolean, reason: string, metadata?: Record<string, unknown> }}
+ */
+function loadMetadata(workdir) {
+  const result = spawnSync("cargo", ["metadata", "--format-version", "1", "--no-deps", "--offline"], {
+    cwd: workdir,
+    encoding: "utf8",
+    maxBuffer: 20 * 1024 * 1024,
+  });
+  if (result.status !== 0) {
+    const retry = spawnSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], {
+      cwd: workdir,
+      encoding: "utf8",
+      maxBuffer: 20 * 1024 * 1024,
+    });
+    if (retry.status !== 0) {
+      return { ok: false, reason: `cargo metadata failed: ${retry.stderr || retry.stdout || result.stderr || "error"}` };
+    }
+    try {
+      return { ok: true, reason: "cargo metadata", metadata: JSON.parse(retry.stdout) };
+    } catch (err) {
+      return { ok: false, reason: `cargo metadata is unreadable: ${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+  try {
+    return { ok: true, reason: "cargo metadata", metadata: JSON.parse(result.stdout) };
+  } catch (err) {
+    return { ok: false, reason: `cargo metadata is unreadable: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/**
+ * @param {string} workdir
+ * @param {string} manifestPath
+ * @returns {string}
+ */
+function packageRoot(workdir, manifestPath) {
+  const abs = path.resolve(manifestPath);
+  return path.relative(workdir, path.dirname(abs)).replace(/\\/g, "/") || ".";
+}
+
+/**
+ * @param {Record<string, unknown>} metadata
+ * @param {string} workdir
+ */
+function workspaceGraph(metadata, workdir) {
+  const packages = Array.isArray(metadata.packages) ? metadata.packages : [];
+  const members = new Set(Array.isArray(metadata.workspace_members) ? metadata.workspace_members.map(String) : []);
+  /** @type {Record<string, { name: string, manifest_path: string, root: string, dependencies: string[] }>} */
+  const byName = {};
+  /** @type {Record<string, string>} */
+  const idToName = {};
+  for (const raw of packages) {
+    const pkg = /** @type {{ id?: string, name?: string, manifest_path?: string, dependencies?: { name?: string }[] }} */ (raw);
+    if (!pkg.id || !pkg.name || !pkg.manifest_path) {
+      continue;
+    }
+    if (members.size && !members.has(String(pkg.id))) {
+      continue;
+    }
+    idToName[String(pkg.id)] = String(pkg.name);
+    byName[String(pkg.name)] = {
+      name: String(pkg.name),
+      manifest_path: path.relative(workdir, pkg.manifest_path).replace(/\\/g, "/"),
+      root: packageRoot(workdir, pkg.manifest_path),
+      dependencies: [],
+    };
+  }
+  for (const raw of packages) {
+    const pkg = /** @type {{ id?: string, name?: string, dependencies?: { name?: string }[] }} */ (raw);
+    if (!pkg.name || !byName[String(pkg.name)]) {
+      continue;
+    }
+    const deps = Array.isArray(pkg.dependencies) ? pkg.dependencies : [];
+    byName[String(pkg.name)].dependencies = [
+      ...new Set(deps.map((dep) => String(dep.name || "")).filter((name) => name && byName[name])),
+    ].sort();
+  }
+  return byName;
+}
+
+/**
+ * @param {Record<string, { dependencies: string[] }>} packages
+ * @returns {Record<string, string[]>}
+ */
+function reverseDependents(packages) {
+  /** @type {Record<string, Set<string>>} */
+  const reverse = {};
+  for (const name of Object.keys(packages)) {
+    reverse[name] = reverse[name] || new Set();
+  }
+  for (const [name, row] of Object.entries(packages)) {
+    for (const dep of row.dependencies || []) {
+      reverse[dep] = reverse[dep] || new Set();
+      reverse[dep].add(name);
+    }
+  }
+  /** @type {Record<string, string[]>} */
+  const out = {};
+  for (const [name, set] of Object.entries(reverse)) {
+    out[name] = [...set].sort();
+  }
+  return out;
+}
+
+/**
+ * @param {string} start
+ * @param {Record<string, string[]>} reverse
+ * @returns {string[]}
+ */
+function affectedPackages(start, reverse) {
+  /** @type {Set<string>} */
+  const found = new Set();
+  const queue = [start];
+  while (queue.length) {
+    const current = queue.shift();
+    if (!current || found.has(current)) {
+      continue;
+    }
+    found.add(current);
+    for (const next of reverse[current] || []) {
+      queue.push(next);
+    }
+  }
+  return [...found].sort();
+}
+
+/**
+ * @param {string} dir
+ * @param {(rel: string) => boolean} [keep]
+ * @returns {string[]}
+ */
+function listRelFiles(dir, keep) {
+  /** @type {string[]} */
+  const out = [];
+  /**
+   * @param {string} current
+   */
+  const walk = (current) => {
+    if (!fs.existsSync(current)) {
+      return;
+    }
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      if (entry.name === ".git" || entry.name === ".ci-workflows" || entry.name === "target" || entry.name === "node_modules") {
+        continue;
+      }
+      const full = path.join(current, entry.name);
+      const rel = path.relative(dir, full).replace(/\\/g, "/");
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (!keep || keep(rel)) {
+        out.push(rel);
+      }
+    }
+  };
+  walk(dir);
+  return out.sort();
+}
+
+/**
+ * @param {string} rel
+ * @param {Record<string, { root: string }>} packages
+ * @returns {string}
+ */
+function packageForPath(rel, packages) {
+  const posix = rel.replace(/\\/g, "/");
+  let best = "";
+  let bestLen = -1;
+  for (const [name, row] of Object.entries(packages)) {
+    const root = row.root === "." ? "" : row.root;
+    if (root === "") {
+      if (bestLen < 0) {
+        best = name;
+        bestLen = 0;
+      }
+      continue;
+    }
+    if (posix === root || posix.startsWith(`${root}/`)) {
+      if (root.length > bestLen) {
+        best = name;
+        bestLen = root.length;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * @param {string} workdir
+ * @param {{ sourceRun?: string, commit?: string }} [meta]
+ */
+function buildCargoMap(workdir, meta) {
+  const loaded = loadMetadata(workdir);
+  if (!loaded.ok || !loaded.metadata) {
+    throw new Error(loaded.reason);
+  }
+  const packages = workspaceGraph(loaded.metadata, workdir);
+  if (!Object.keys(packages).length) {
+    throw new Error("cargo metadata listed no workspace packages");
+  }
+  /** @type {Record<string, { sha256: string, package: string }>} */
+  const files = {};
+  for (const rel of listRelFiles(workdir)) {
+    const pkg = packageForPath(rel, packages);
+    if (!pkg) {
+      continue;
+    }
+    files[rel] = { sha256: sha256File(path.join(workdir, rel)), package: pkg };
+  }
+  const env = detectCargoEnvironment();
+  if (!env.rustc || !env.cargo) {
+    throw new Error("rustc or cargo is not available to build the selection map");
+  }
+  const body = {
+    format_version: MAP_FORMAT_VERSION,
+    language: "cargo",
+    environment: env,
+    generated_commit: (meta && meta.commit) || "",
+    source_run: (meta && meta.sourceRun) || "",
+    packages,
+    reverse: reverseDependents(packages),
+    files,
+  };
+  return { ...body, map_sha256: sha256Canonical(body) };
+}
+
+/**
+ * @param {unknown} raw
+ */
+function verifyCargoMap(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { ok: false, reason: "selection map is missing or unreadable" };
+  }
+  const map = /** @type {Record<string, unknown>} */ (raw);
+  if (Number(map.format_version) !== MAP_FORMAT_VERSION) {
+    return { ok: false, reason: "selection map format is unknown" };
+  }
+  if (String(map.language || "") !== "cargo") {
+    return { ok: false, reason: "selection map language is not cargo" };
+  }
+  const copy = { ...map };
+  const claimed = String(copy.map_sha256 || "");
+  delete copy.map_sha256;
+  if (!claimed || claimed !== sha256Canonical(copy)) {
+    return { ok: false, reason: "selection map hash does not match" };
+  }
+  return { ok: true, reason: "map hash matches", map };
+}
+
+/**
+ * @param {Record<string, unknown>} map
+ * @param {{ os: string, arch: string, rustc: string, cargo: string }} env
+ */
+function cargoEnvironmentMatches(map, env) {
+  const recorded = map.environment && typeof map.environment === "object" ? /** @type {Record<string, string>} */ (map.environment) : {};
+  if (recorded.os !== env.os || recorded.arch !== env.arch) {
+    return false;
+  }
+  if (!recorded.rustc || !env.rustc || recorded.rustc !== env.rustc) {
+    return false;
+  }
+  if (!recorded.cargo || !env.cargo || recorded.cargo !== env.cargo) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * @param {string} posix
+ * @param {string[]} extraFull
+ */
+function cargoRequiresFullSuite(posix, extraFull) {
+  if (matchesAny(posix, [...CARGO_FULL_SUITE_PATHS, ...extraFull])) {
+    return true;
+  }
+  const base = path.basename(posix);
+  return base === "build.rs" || base === "Cargo.toml" || base === "Cargo.lock" || base.startsWith("rust-toolchain");
+}
+
+/**
+ * @param {{ workdir: string, extraFull: string[], map: Record<string, unknown> | null, eventName: string, ref: string, integrationBranch: string, baseSha: string, changedFiles: (workdir: string, baseSha: string) => { ok: boolean, files: string[], reason: string } }} input
+ */
+function selectCargoTests(input) {
+  /**
+   * @param {string} reason
+   */
+  const full = (reason) => ({
+    mode: "full",
+    reason,
+    selected: /** @type {string[]} */ ([]),
+    args: "",
+    fail_closed: true,
+  });
+
+  const verified = verifyCargoMap(input.map);
+  if (!verified.ok || !verified.map) {
+    return full(verified.reason);
+  }
+  const map = verified.map;
+  const env = detectCargoEnvironment();
+  if (!env.rustc || !env.cargo) {
+    return full("rustc or cargo is not available");
+  }
+  if (!cargoEnvironmentMatches(map, env)) {
+    return full("selection map was built in another environment");
+  }
+
+  const diff = input.changedFiles(input.workdir, input.baseSha);
+  if (!diff.ok) {
+    return full(diff.reason);
+  }
+  if (!diff.files.length) {
+    return full("changed file list is empty");
+  }
+
+  const files = /** @type {Record<string, { sha256: string, package: string }>} */ (map.files || {});
+  const packages = /** @type {Record<string, { name: string }>} */ (map.packages || {});
+  const changed = diff.files.map((rel) => rel.replace(/\\/g, "/")).filter((posix) => posix !== ".ci/test-select-map.json");
+  const docsOnly = changed.length > 0 && changed.every((posix) => matchesAny(posix, ["**/*.md", "docs/**", "LICENSE", "LICENSE.*", ".gitignore"]));
+
+  for (const posix of changed) {
+    if (cargoRequiresFullSuite(posix, input.extraFull)) {
+      return full(`${posix} requires the full suite`);
+    }
+    if (docsOnly && matchesAny(posix, ["**/*.md", "docs/**", "LICENSE", "LICENSE.*", ".gitignore"])) {
+      continue;
+    }
+    if (!files[posix]) {
+      if (!fs.existsSync(path.join(input.workdir, posix))) {
+        return full(`${posix} was removed`);
+      }
+      return full(`${posix} is new or unmapped`);
+    }
+  }
+
+  for (const rel of Object.keys(files)) {
+    const fullPath = path.join(input.workdir, rel);
+    if (!fs.existsSync(fullPath)) {
+      return full(`${rel} from the map is missing on disk`);
+    }
+    const current = sha256File(fullPath);
+    if (files[rel].sha256 !== current && !diff.files.includes(rel)) {
+      return full(`selection map is stale for ${rel}`);
+    }
+  }
+
+  let currentMap;
+  try {
+    currentMap = buildCargoMap(input.workdir, {});
+  } catch (err) {
+    return full(`current tree cannot be mapped: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  /** @type {Set<string>} */
+  const selected = new Set();
+  for (const posix of changed) {
+    if (docsOnly && matchesAny(posix, ["**/*.md", "docs/**", "LICENSE", "LICENSE.*", ".gitignore"])) {
+      continue;
+    }
+    const pkg = (currentMap.files[posix] && currentMap.files[posix].package) || packageForPath(posix, currentMap.packages);
+    if (!pkg) {
+      return full(`${posix} is new or unmapped`);
+    }
+    for (const name of affectedPackages(pkg, currentMap.reverse)) {
+      selected.add(name);
+    }
+  }
+
+  const list = [...selected].sort();
+  const total = Object.keys(packages).length;
+  if (!list.length) {
+    return full("selector mapped no tests");
+  }
+  if (list.length === total) {
+    return { mode: "full", reason: "selection covers the full suite", selected: list, args: "", fail_closed: false };
+  }
+  return {
+    mode: "subset",
+    reason: `selected ${list.length} of ${total} crates`,
+    selected: list,
+    args: list.map((name) => `-p ${name}`).join(" "),
+    fail_closed: false,
+  };
+}
+
+/**
+ * @param {string} command
+ * @param {string} args
+ * @returns {string}
+ */
+function applyCargoSelection(command, args) {
+  const trimmed = String(command || "").trim();
+  if (!args) {
+    return trimmed;
+  }
+  const rewritten = trimmed.replace(/(^|\s)--workspace(\s|$)/g, " ").replace(/(^|\s)--all(\s|$)/g, " ").replace(/\s+/g, " ").trim();
+  return `${rewritten} ${args}`.trim();
+}
+
+module.exports = {
+  MAP_FORMAT_VERSION,
+  CARGO_FULL_SUITE_PATHS,
+  detectCargoEnvironment,
+  loadMetadata,
+  workspaceGraph,
+  reverseDependents,
+  affectedPackages,
+  packageForPath,
+  buildCargoMap,
+  verifyCargoMap,
+  cargoEnvironmentMatches,
+  cargoRequiresFullSuite,
+  selectCargoTests,
+  applyCargoSelection,
+};
+
+
+/***/ },
+
 /***/ 357
 (module) {
 
@@ -538,6 +1011,13 @@ const path = __nccwpck_require__(760);
 const { spawnSync } = __nccwpck_require__(421);
 const { matchesAny } = __nccwpck_require__(300);
 const { sha256Canonical, fileSha256 } = __nccwpck_require__(220);
+const {
+  CARGO_FULL_SUITE_PATHS,
+  buildCargoMap,
+  detectCargoEnvironment,
+  selectCargoTests,
+  verifyCargoMap,
+} = __nccwpck_require__(389);
 
 const MAP_FORMAT_VERSION = 1;
 const DOCS_ONLY_PATHS = ["**/*.md", "docs/**", "LICENSE", "LICENSE.*", ".gitignore"];
@@ -619,12 +1099,14 @@ function parseConfig(raw) {
   const sourceRoots = Array.isArray(src.source_roots) ? src.source_roots.map(String) : ["."];
   const testRoots = Array.isArray(src.test_roots) ? src.test_roots.map(String) : ["tests"];
   const extraFull = Array.isArray(src.full_suite_paths) ? src.full_suite_paths.map(String) : [];
+  const defaults = language === "cargo" ? CARGO_FULL_SUITE_PATHS : DEFAULT_FULL_SUITE_PATHS;
   return {
     version: Number(src.version || 1),
     language,
     source_roots: sourceRoots,
     test_roots: testRoots,
-    full_suite_paths: [...DEFAULT_FULL_SUITE_PATHS, ...extraFull],
+    full_suite_paths: [...defaults, ...extraFull],
+    extra_full_suite_paths: extraFull,
     map_path: String(src.map_path || ".ci/test-select-map.json"),
     plugin: src.plugin ? String(src.plugin) : "",
   };
@@ -643,9 +1125,13 @@ function loadConfig(workdir, configPath) {
 }
 
 /**
- * @returns {{ os: string, arch: string, python: string, pytest: string }}
+ * @param {string} [language]
+ * @returns {{ os: string, arch: string, python?: string, pytest?: string, rustc?: string, cargo?: string }}
  */
-function detectEnvironment() {
+function detectEnvironment(language) {
+  if (language === "cargo") {
+    return detectCargoEnvironment();
+  }
   const python = spawnSync("python3", ["--version"], { encoding: "utf8" });
   const pytest = spawnSync("python3", ["-m", "pytest", "--version"], { encoding: "utf8" });
   return {
@@ -764,8 +1250,12 @@ function buildAliasIndex(fileImports, sourceFiles) {
  * @param {string} workdir
  * @param {ReturnType<typeof parseConfig>} config
  * @param {{ sourceRun?: string, commit?: string }} [meta]
+ * @returns {Record<string, unknown>}
  */
 function buildMap(workdir, config, meta) {
+  if (config.language === "cargo") {
+    return buildCargoMap(workdir, meta);
+  }
   if (config.language !== "pytest" && !config.plugin) {
     throw new Error(`no selector for language ${config.language}`);
   }
@@ -786,7 +1276,7 @@ function buildMap(workdir, config, meta) {
   for (const rel of tests) {
     testMap[rel] = { sha256: sha256File(path.join(workdir, rel)), imports: scanned[rel].imports };
   }
-  const env = detectEnvironment();
+  const env = detectEnvironment(config.language);
   const body = {
     format_version: MAP_FORMAT_VERSION,
     language: config.language,
@@ -807,6 +1297,9 @@ function verifyMap(raw) {
     return { ok: false, reason: "selection map is missing or unreadable" };
   }
   const map = /** @type {Record<string, unknown>} */ (raw);
+  if (String(map.language || "") === "cargo") {
+    return verifyCargoMap(raw);
+  }
   if (Number(map.format_version) !== MAP_FORMAT_VERSION) {
     return { ok: false, reason: "selection map format is unknown" };
   }
@@ -1007,11 +1500,24 @@ function selectTests(input) {
     return full(`event ${eventName || "(unknown)"} is not a pull request`);
   }
 
-  if (input.config.language !== "pytest" && !input.config.plugin) {
+  if (input.config.language !== "pytest" && input.config.language !== "cargo" && !input.config.plugin) {
     return full(`no selector for language ${input.config.language}`);
   }
   if (input.config.plugin) {
     return full("custom selector plugins are not trusted in this release");
+  }
+
+  if (input.config.language === "cargo") {
+    return selectCargoTests({
+      workdir: input.workdir,
+      extraFull: input.config.extra_full_suite_paths || [],
+      map: input.map,
+      eventName: input.eventName,
+      ref: input.ref,
+      integrationBranch: input.integrationBranch,
+      baseSha: input.baseSha,
+      changedFiles,
+    });
   }
 
   const verified = verifyMap(input.map);
@@ -1019,7 +1525,9 @@ function selectTests(input) {
     return full(verified.reason);
   }
   const map = verified.map;
-  const env = detectEnvironment();
+  const env = /** @type {{ os: string, arch: string, python: string, pytest: string }} */ (
+    detectEnvironment(input.config.language)
+  );
   if (!environmentMatches(map, env)) {
     return full("selection map was built in another environment");
   }
@@ -1077,6 +1585,9 @@ function selectTests(input) {
   } catch (err) {
     return full(`current tree cannot be mapped: ${err instanceof Error ? err.message : String(err)}`);
   }
+  const pytestMap = /** @type {{ sources: Record<string, { imports: string[] }>, tests: Record<string, { imports: string[] }> }} */ (
+    currentMap
+  );
   const conftestFiles = listConftestFiles(input.workdir);
   const scannedConftest = scanImports(input.workdir, conftestFiles);
   /** @type {Record<string, { imports: string[] }>} */
@@ -1087,8 +1598,8 @@ function selectTests(input) {
     }
     conftests[rel] = { imports: scannedConftest[rel].imports };
   }
-  const importedBy = reverseDeps(currentMap.sources, currentMap.tests, conftests);
-  const testSet = new Set(Object.keys(currentMap.tests));
+  const importedBy = reverseDeps(pytestMap.sources, pytestMap.tests, conftests);
+  const testSet = new Set(Object.keys(pytestMap.tests));
   const conftestSet = new Set(conftestFiles);
   /** @type {Set<string>} */
   const selected = new Set();
@@ -1437,6 +1948,22 @@ function parseResultReuse(raw) {
   return text;
 }
 
+/**
+ * Empty keeps tool defaults. Any other value must be an integer >= 1.
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseMaxWorkers(raw) {
+  const text = textOf(raw).trim();
+  if (!text) {
+    return "";
+  }
+  if (!/^[1-9][0-9]*$/.test(text)) {
+    throw new Error(`max-workers must be empty or an integer >= 1; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
 module.exports = {
   TRUE_ALIASES,
   FALSE_ALIASES,
@@ -1453,6 +1980,7 @@ module.exports = {
   parseZeroWorkGuard,
   parseTestSelect,
   parseResultReuse,
+  parseMaxWorkers,
   validateProvided,
 };
 

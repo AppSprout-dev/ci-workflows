@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the caller test command, appending selected pytest files when asked.
+# Run the caller test command, appending selected pytest files or cargo packages.
 set -euo pipefail
 
 command_text="${TEST_COMMAND:-}"
@@ -15,8 +15,14 @@ fi
 
 if [ "${TEST_SELECT_MODE:-full}" = "subset" ] && [ -n "${TEST_SELECT_ARGS:-}" ]; then
   echo "run-selected-tests: subset ${TEST_SELECT_ARGS}"
+  rewritten="${command_text}"
+  case "${command_text}" in
+    cargo\ test*|*\ cargo\ test*)
+      rewritten="$(printf '%s' "${command_text}" | sed -E 's/(^|[[:space:]])--workspace([[:space:]]|$)/ /g; s/(^|[[:space:]])--all([[:space:]]|$)/ /g; s/[[:space:]]+/ /g; s/^[[:space:]]+//; s/[[:space:]]+$//')"
+      ;;
+  esac
   # shellcheck disable=SC2086
-  bash -lc "${command_text} ${TEST_SELECT_ARGS}"
+  bash -lc "${rewritten} ${TEST_SELECT_ARGS}"
   exit $?
 fi
 

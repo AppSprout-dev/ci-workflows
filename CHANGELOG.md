@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.1
+
+Cargo fail-closed reuse, crate-level affected-test selection, a persistent per-runner local cache, and an optional worker cap.
+
+- `test-select: enforce` now accepts `"language": "cargo"`. A pull request runs the changed crate plus reverse dependents from `cargo metadata`. Anything the selector cannot map confidently runs the full suite: `Cargo.lock`, any `Cargo.toml`, `build.rs`, toolchain files, `.cargo/` config, CI files, a deleted mapped file, a documentation path mixed with another change, a stale or missing map, or a map from another environment. The selection and reason are written to the job summary and `ci-summary.json`.
+- `result-reuse: enforce` on a cargo workspace runs the job unless the declared inputs include `Cargo.toml`, `Cargo.lock`, and any toolchain or `.cargo/config` files. The same fail-closed cases as v0.4.0 still apply: fork pull requests, missing inputs, missing repository identity, tampered records, and never-eligible jobs.
+- Self-hosted `runner-env` keeps cargo `target/` and registry plus uv/pip caches on the runner. Isolated jobs skip the GitHub cache restore and save. Concurrent jobs on one runner claim separate cargo target slots. The cache is bounded and cleaned when it exceeds `cache-max-gb`. Fork pull requests use a scratch cache and do not write the trusted runner cache.
+- `max-workers` caps `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, and `PYTEST_XDIST_AUTO_NUM_WORKERS`. The default is empty, so a caller that leaves it unset keeps today's thread defaults.
+- Defaults stay `off` or empty, so a v0.4.0 caller that leaves the new inputs unset sees no behavior change.
+
+The maintainer tags `v0.4.1` and moves `v0` after review. This pull request does not create those tags.
+
 ## 0.4.0
 
 Affected-test selection, fail-closed result reuse, and lockfile-keyed self-hosted environments.

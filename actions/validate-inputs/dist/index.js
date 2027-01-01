@@ -19,6 +19,7 @@ const {
   parseZeroWorkGuard,
   parseTestSelect,
   parseResultReuse,
+  parseMaxWorkers,
 } = __nccwpck_require__(844);
 const { errorMessage } = __nccwpck_require__(357);
 
@@ -79,6 +80,9 @@ async function run() {
   }
   if (core.getInput("result-reuse") || flag("check-result-reuse")) {
     checked.push(`result-reuse=${parseResultReuse(core.getInput("result-reuse"))}`);
+  }
+  if (core.getInput("max-workers") || flag("check-max-workers")) {
+    checked.push(`max-workers=${parseMaxWorkers(core.getInput("max-workers")) || "(unchanged)"}`);
   }
 
   core.info(`validate-inputs: ok (${checked.join("; ") || "nothing to check"})`);
@@ -504,6 +508,22 @@ function parseResultReuse(raw) {
   return text;
 }
 
+/**
+ * Empty keeps tool defaults. Any other value must be an integer >= 1.
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseMaxWorkers(raw) {
+  const text = textOf(raw).trim();
+  if (!text) {
+    return "";
+  }
+  if (!/^[1-9][0-9]*$/.test(text)) {
+    throw new Error(`max-workers must be empty or an integer >= 1; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
 module.exports = {
   TRUE_ALIASES,
   FALSE_ALIASES,
@@ -520,6 +540,7 @@ module.exports = {
   parseZeroWorkGuard,
   parseTestSelect,
   parseResultReuse,
+  parseMaxWorkers,
   validateProvided,
 };
 

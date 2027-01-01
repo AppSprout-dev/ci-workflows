@@ -1,0 +1,25 @@
+# Release the cargo target slot claimed by runner-env and enforce the size bound.
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $here 'local-cache.ps1')
+
+$cacheRoot = $env:CI_RUNNER_CACHE_ROOT
+$slot = $env:CI_CACHE_SLOT
+$maxGb = 30
+if (-not [string]::IsNullOrWhiteSpace($env:CI_CACHE_MAX_GB)) {
+    $parsed = 0
+    if ([int]::TryParse($env:CI_CACHE_MAX_GB, [ref]$parsed) -and $parsed -ge 1) {
+        $maxGb = $parsed
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($cacheRoot)) {
+    Write-Output 'release-cache: no isolated cache root; nothing to release'
+    exit 0
+}
+
+Release-TargetSlot -CacheRoot $cacheRoot -Slot $slot
+Maintain-LocalCache -CacheRoot $cacheRoot -MaxGb $maxGb
+Write-Output ("release-cache: released slot={0} cache_root={1}" -f $(if ($slot) { $slot } else { 'none' }), $cacheRoot)

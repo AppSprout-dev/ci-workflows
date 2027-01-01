@@ -52,6 +52,16 @@ inputs:
     description: Override CI_CACHE_ROOT. Empty means ${CI_CACHE_ROOT:-$HOME/.ci-cache}.
     required: false
     default: ""
+  max-workers:
+    description: >
+      Cap cargo build jobs, Rust test threads, and pytest-xdist auto workers.
+      Empty leaves the caller command and tool defaults unchanged.
+    required: false
+    default: ""
+  cache-max-gb:
+    description: Size bound in GiB for this runner's persistent local cache.
+    required: false
+    default: "30"
 
 outputs:
   isolated:
@@ -66,6 +76,15 @@ outputs:
   cache_root:
     description: Absolute isolated cache root for this runner, or empty on no-op.
     value: ${{ steps.setup-unix.outputs.cache_root || steps.setup-windows.outputs.cache_root }}
+  local_cache:
+    description: true when this job uses the persistent per-runner cache instead of GitHub cache.
+    value: ${{ steps.setup-unix.outputs.local_cache || steps.setup-windows.outputs.local_cache }}
+  github_cache:
+    description: true when the caller should restore actions/cache.
+    value: ${{ steps.setup-unix.outputs.github_cache || steps.setup-windows.outputs.github_cache }}
+  cache_slot:
+    description: Claimed cargo target slot, or empty on GitHub-hosted no-op and fork scratch.
+    value: ${{ steps.setup-unix.outputs.cache_slot || steps.setup-windows.outputs.cache_slot }}
   rust_ready:
     description: true when the requested Rust toolchain is usable.
     value: ${{ steps.setup-unix.outputs.rust_ready || steps.setup-windows.outputs.rust_ready }}
@@ -100,6 +119,9 @@ runs:
         INPUT_DOTNET_CHANNEL: ${{ inputs.dotnet-channel }}
         INPUT_FORCE_ISOLATION: ${{ inputs.force-isolation }}
         INPUT_CACHE_ROOT: ${{ inputs.cache-root }}
+        INPUT_MAX_WORKERS: ${{ inputs.max-workers }}
+        INPUT_CACHE_MAX_GB: ${{ inputs.cache-max-gb }}
+        CI_FORK_PR: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
       run: bash "${GITHUB_ACTION_PATH}/setup.sh"
 
     - name: Isolate runner environment (Windows)
@@ -116,6 +138,9 @@ runs:
         INPUT_DOTNET_CHANNEL: ${{ inputs.dotnet-channel }}
         INPUT_FORCE_ISOLATION: ${{ inputs.force-isolation }}
         INPUT_CACHE_ROOT: ${{ inputs.cache-root }}
+        INPUT_MAX_WORKERS: ${{ inputs.max-workers }}
+        INPUT_CACHE_MAX_GB: ${{ inputs.cache-max-gb }}
+        CI_FORK_PR: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
       run: |
         $ErrorActionPreference = 'Stop'
         $setup = Join-Path $env:GITHUB_ACTION_PATH 'setup.ps1'

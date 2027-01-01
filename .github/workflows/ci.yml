@@ -32,7 +32,7 @@ jobs:
       - name: actionlint
         run: actionlint -color
       - name: shellcheck
-        run: shellcheck -x actions/runner-env/setup.sh test/runner-env.sh test/runner-env-rustup-proxies.sh test/runner-env-dotnet-guards.sh tools/run-selected-tests.sh
+        run: shellcheck -x actions/runner-env/setup.sh actions/runner-env/local-cache.sh actions/runner-env/release-cache.sh test/runner-env.sh test/runner-env-rustup-proxies.sh test/runner-env-dotnet-guards.sh tools/run-selected-tests.sh
       - name: Install PowerShell and PSScriptAnalyzer
         run: |
           set -euo pipefail
@@ -83,6 +83,8 @@ jobs:
           $results = @()
           foreach ($path in @(
               'actions/runner-env/setup.ps1',
+              'actions/runner-env/local-cache.ps1',
+              'actions/runner-env/release-cache.ps1',
               'test/runner-env.ps1',
               'test/runner-env-windows-powershell.ps1',
               'test/runner-env-keep-dotnet.ps1',
@@ -897,6 +899,16 @@ jobs:
       - name: Fail-closed selection and reuse fixtures
         run: node --test test/test-select.test.js test/result-reuse.test.js test/v04-fail-closed.test.js
 
+  v041-fail-closed-self-test:
+    name: v041-fail-closed-self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Confirm cargo is available
+        run: rustc --version && cargo --version
+      - name: Cargo selection, reuse, and local cache fixtures
+        run: node --test test/cargo-select.test.js test/v041-fail-closed.test.js test/local-cache.test.js
+
   ci-gate:
     name: ci-gate
     if: always()
@@ -931,13 +943,14 @@ jobs:
       - planted-failures-broken-gate
       - planted-failures-self-test
       - v04-fail-closed-self-test
+      - v041-fail-closed-self-test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Require every CI job to succeed
         env:
           INPUT_NEEDS-JSON: ${{ toJSON(needs) }}
-          INPUT_REQUIRED-JOBS: lint,runner-env-linux,runner-env-windows,runner-env-windows-powershell,runner-env-windows-keep-dotnet,gate-and-guard,fast-gate-self-test,mixed-self-test-ran-heavy,static-check-pass-self-test,static-check-pass-ran-heavy,build-before-test-self-test,build-before-test-ran,history-self-test,history-self-test-ran,existing-baseline-self-test,static-check-fail-self-test,static-check-docs-only-skip,docs-only-self-test,static-check-linux,static-check-windows,work-count-linux,work-count-windows,zero-work-enforce-self-test,zero-work-report-self-test,zero-work-off-self-test,zero-work-allow-self-test,zero-work-self-test-results,planted-failures-broken-gate,planted-failures-self-test,v04-fail-closed-self-test
+          INPUT_REQUIRED-JOBS: lint,runner-env-linux,runner-env-windows,runner-env-windows-powershell,runner-env-windows-keep-dotnet,gate-and-guard,fast-gate-self-test,mixed-self-test-ran-heavy,static-check-pass-self-test,static-check-pass-ran-heavy,build-before-test-self-test,build-before-test-ran,history-self-test,history-self-test-ran,existing-baseline-self-test,static-check-fail-self-test,static-check-docs-only-skip,docs-only-self-test,static-check-linux,static-check-windows,work-count-linux,work-count-windows,zero-work-enforce-self-test,zero-work-report-self-test,zero-work-off-self-test,zero-work-allow-self-test,zero-work-self-test-results,planted-failures-broken-gate,planted-failures-self-test,v04-fail-closed-self-test,v041-fail-closed-self-test
           INPUT_FAIL-CLOSED: "true"
           INPUT_REQUIRE-ALL-NEEDS: "true"
         run: node actions/ci-gate/src/index.js

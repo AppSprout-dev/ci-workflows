@@ -64,6 +64,7 @@ async function run() {
       inputs: job.inputs || [],
     },
     fork,
+    workdir,
   );
 
   /**

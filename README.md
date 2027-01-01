@@ -79,7 +79,7 @@ In that shape, call `actions/runner-env`, `actions/job-summary`, `actions/ci-gat
 - If the caller omits `runs-on`, the workflow picks from `github.event.repository.private`.
 - The default never selects GitHub larger runners. Pass a JSON array when you need specific labels, for example `'["self-hosted","Windows","X64","my-windows-runner"]'`.
 
-On GitHub-hosted runners, `runner-env` is a no-op and the workflow restores `actions/cache`. On self-hosted runners, `runner-env` roots toolchain and package caches under `${CI_CACHE_ROOT:-$HOME/.ci-cache}/<runner_key>/` so two runners on one machine do not share `~/.cargo`, `~/.rustup`, uv, npm, NuGet, or `target/`.
+On GitHub-hosted runners, `runner-env` is a no-op and the workflow restores `actions/cache`. On self-hosted runners, `runner-env` roots toolchain and package caches under `${CI_CACHE_ROOT:-$HOME/.ci-cache}/<runner_key>/` so two runners on one machine do not share `~/.cargo`, `~/.rustup`, uv, npm, NuGet, or `target/`. That persistent cache holds cargo `target/` and registry plus uv/pip, so a self-hosted job does not upload or download those directories through the GitHub cache service. Concurrent jobs on one runner claim separate cargo target slots. The cache is bounded by `cache-max-gb` and cleaned when it grows past that bound. Fork pull requests use a scratch cache and do not write the trusted runner cache.
 
 If a requested toolchain is already on `PATH` and still runs, `runner-env` reuses it. Rust is checked with the runner's original `CARGO_HOME` and `RUSTUP_HOME`, because rustup proxies stop working after those homes move. If that existing Rust is not usable, `runner-env` falls back to the isolated toolchain and puts its bin on `PATH`. It does not install .NET SDK 8.0 over a machine that already has .NET 10. `dotnet-channel` is used only when `dotnet` is requested and no `dotnet` command is on `PATH`. A second `runner-env` call in the same job may reuse this runner's own isolated `dotnet`.
 
@@ -156,13 +156,17 @@ Pin that command to the same commit as CI. Do not use the floating `v0` locally 
 
 ## Affected-test selection
 
-`test-select: enforce` on fast-gate runs only the pytest files a pull request can affect. The default is `off`. Push and merge runs on `integration-branch`, and nightly runs, still execute the full suite and refresh the selection map. The selector fails closed to the full suite when it cannot map a change confidently. A changed module that any `conftest.py` imports, directly or through another module, runs the full suite. Documentation paths such as `**/*.md`, `docs/**`, `LICENSE*`, and `.gitignore` are ignored only when every changed file matches them; a mixed change runs the full suite. See [docs/migrate-pytest-caller.md](docs/migrate-pytest-caller.md).
+`test-select: enforce` on fast-gate runs only the pytest files or cargo crates a pull request can affect. The default is `off`. Push and merge runs on `integration-branch`, and nightly runs, still execute the full suite and refresh the selection map. The selector fails closed to the full suite when it cannot map a change confidently. A changed module that any `conftest.py` imports, directly or through another module, runs the full suite. Documentation paths such as `**/*.md`, `docs/**`, `LICENSE*`, and `.gitignore` are ignored only when every changed file matches them; a mixed change runs the full suite. Cargo selection uses `cargo metadata` and runs the changed crate plus reverse dependents. See [docs/migrate-pytest-caller.md](docs/migrate-pytest-caller.md) and [docs/migrate-cargo-caller.md](docs/migrate-cargo-caller.md).
 
 ## Result reuse
 
-`result-reuse: enforce` skips a job only when a cryptographic key over every declared input matches a previously passing result. The key covers only the inputs listed in `.ci/reuse.json`, plus the command, workflow, ci-workflows SHA, toolchains, runner environment, repository identity, and selection fingerprint. Callers must list every file the job reads. An undeclared input can change without changing the key. The default is `off`. Shadow reuse still records a prediction and never skips. A reused job restores the previous JUnit and work-count files and names the source run in the job summary.
+`result-reuse: enforce` skips a job only when a cryptographic key over every declared input matches a previously passing result. The key covers only the inputs listed in `.ci/reuse.json`, plus the command, workflow, ci-workflows SHA, toolchains, runner environment, repository identity, and selection fingerprint. Callers must list every file the job reads. An undeclared input can change without changing the key. The default is `off`. Shadow reuse still records a prediction and never skips. A reused job restores the previous JUnit and work-count files and names the source run in the job summary. A cargo workspace must declare `Cargo.toml`, `Cargo.lock`, and any toolchain files, or the job runs.
 
 On a self-hosted runner, the `runner-env` setup lock covers cache and virtualenv preparation. It does not cover a later `uv sync` into that shared virtualenv.
+
+## Worker cap
+
+`max-workers` on fast-gate or `runner-env` caps `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, and pytest-xdist auto workers. The default is empty, so a caller that leaves it unset keeps today's thread defaults.
 
 ## Shadow reuse
 
@@ -188,7 +192,10 @@ Path filtering uses [dorny/paths-filter](https://github.com/dorny/paths-filter),
 - [examples/planted-failures.yml](examples/planted-failures.yml)
 - [examples/pytest-self-hosted.yml](examples/pytest-self-hosted.yml)
 - [examples/pytest-nightly.yml](examples/pytest-nightly.yml)
+- [examples/cargo-self-hosted.yml](examples/cargo-self-hosted.yml)
+- [examples/cargo-nightly.yml](examples/cargo-nightly.yml)
 - [docs/migrate-pytest-caller.md](docs/migrate-pytest-caller.md)
+- [docs/migrate-cargo-caller.md](docs/migrate-cargo-caller.md)
 
 ## Developing this repository
 

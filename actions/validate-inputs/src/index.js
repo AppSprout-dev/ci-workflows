@@ -12,6 +12,7 @@ const {
   parseZeroWorkGuard,
   parseTestSelect,
   parseResultReuse,
+  parseMaxWorkers,
 } = require("../../../lib/validate");
 const { errorMessage } = require("../../../lib/errors");
 
@@ -72,6 +73,9 @@ async function run() {
   }
   if (core.getInput("result-reuse") || flag("check-result-reuse")) {
     checked.push(`result-reuse=${parseResultReuse(core.getInput("result-reuse"))}`);
+  }
+  if (core.getInput("max-workers") || flag("check-max-workers")) {
+    checked.push(`max-workers=${parseMaxWorkers(core.getInput("max-workers")) || "(unchanged)"}`);
   }
 
   core.info(`validate-inputs: ok (${checked.join("; ") || "nothing to check"})`);
