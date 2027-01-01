@@ -895,6 +895,7 @@ jobs:
       catalog: plants/catalog.json
       runs-on: '["ubuntu-latest"]'
       timeout-minutes: 60
+      parallel: true
 
   v04-fail-closed-self-test:
     name: v04-fail-closed-self-test

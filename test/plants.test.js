@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { parseCatalog, makeScratchCopy, applyChange, runPlantedFailures, listPlantIds, runGate, gateInvocation } = require("../lib/plants");
+const { parseCatalog, makeScratchCopy, applyChange, runPlantedFailures, listPlantIds, runGate, gateInvocation, MATRIX_JOB_CAP } = require("../lib/plants");
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "plants-"));
@@ -235,6 +235,53 @@ describe("plant catalog", () => {
     spawnSync("git", ["add", "catalog.json"], { cwd: repo });
     spawnSync("git", ["commit", "-m", "catalog"], { cwd: repo });
     assert.deepEqual(listPlantIds(catalog), ["create-fail"]);
+    assert.throws(
+      () =>
+        parseCatalog({
+          format_version: 1,
+          gate: { command: "true" },
+          plants: [
+            {
+              id: "../escape",
+              what: "bad id",
+              change: { type: "write", file: "fail", contents: "1\n" },
+              expect: { gate: "red", signal: { message_contains: "fail" } },
+            },
+          ],
+        }),
+      /id must be 1-64 characters from \[A-Za-z0-9._-\]/,
+    );
+    assert.throws(
+      () =>
+        parseCatalog({
+          format_version: 1,
+          gate: { command: "true" },
+          plants: [
+            {
+              id: "a".repeat(65),
+              what: "long id",
+              change: { type: "write", file: "fail", contents: "1\n" },
+              expect: { gate: "red", signal: { message_contains: "fail" } },
+            },
+          ],
+        }),
+      /id must be 1-64 characters from \[A-Za-z0-9._-\]/,
+    );
+    const tooMany = path.join(root, "too-many.json");
+    fs.writeFileSync(
+      tooMany,
+      JSON.stringify({
+        format_version: 1,
+        gate: { command: "true" },
+        plants: Array.from({ length: MATRIX_JOB_CAP + 1 }, (_, index) => ({
+          id: `plant-${index}`,
+          what: "cap",
+          change: { type: "write", file: "fail", contents: "1\n" },
+          expect: { gate: "red", signal: { message_contains: "fail" } },
+        })),
+      }),
+    );
+    assert.throws(() => listPlantIds(tooMany), /matrix cap is 256/);
     const control = runPlantedFailures({
       repo,
       catalogPath: catalog,

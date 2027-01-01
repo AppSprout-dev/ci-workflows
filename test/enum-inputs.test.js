@@ -134,6 +134,11 @@ describe("enum inputs fail closed", () => {
     });
     assert.notEqual(ran.status, 0);
     assert.match(`${ran.stdout}\n${ran.stderr}`, /must be off, enforce, or report/);
+    const parallel = runAction("actions/validate-inputs/src/index.js", {
+      INPUT_PARALLEL: "ture",
+    });
+    assert.notEqual(parallel.status, 0);
+    assert.match(`${parallel.stdout}\n${parallel.stderr}`, /parallel must be true or false/);
   });
 
   it("fails unknown work-count kind and runner-kind values", () => {

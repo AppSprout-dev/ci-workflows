@@ -50,6 +50,10 @@ inputs:
     description: Optional runner-env boolean.
     required: false
     default: ""
+  parallel:
+    description: Optional planted-failures boolean. Empty is false.
+    required: false
+    default: ""
   warmup:
     description: Optional perf-gate warmup iterations. Empty uses 12.
     required: false

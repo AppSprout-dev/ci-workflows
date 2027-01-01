@@ -108,9 +108,11 @@ The guard stays opt-in. A caller repository switches it from `off` to `report` o
 
 ## Planted failures
 
-`.github/workflows/planted-failures.yml` copies the commit under test, runs the gate on an unchanged scratch copy, then applies each catalog plant in its own job. The control must be green. Each plant must turn the gate red for the expected reason. A plant that stays green means the gate has a hole. The scratch copy has no remote, and the workflow token stays read-only. Each plant run has its own timeout.
+`.github/workflows/planted-failures.yml` copies the commit under test, runs the gate on an unchanged scratch copy, then applies each catalog plant. The control must be green. Each plant must turn the gate red for the expected reason. A plant that stays green means the gate has a hole. The scratch copy has no remote, and the workflow token stays read-only. Each plant run has its own timeout.
 
-This repository runs that check on a schedule and on pull requests, on standard GitHub-hosted runners. Other repositories stay opt-in. A repository turns the workflow on with a catalog at `.ci/plants/catalog.json` and a caller workflow only after evidence that the negative control is green and each plant goes red for the expected reason. That evidence is a `planted-failures.json` from the run. The repository owner decides, after the shared-workflows maintainer reviews that evidence. `timeout-minutes` is required. Plants should use the fast gate only.
+Callers run that check as one job by default, so a self-hosted caller does not fan out across runners. Set `parallel: true` to run each plant in its own job. That matrix is for this repository's GitHub-hosted self-tests. GitHub caps a matrix at 256 jobs, so a parallel catalog may list at most 256 plants. Each plant `id` must be 1-64 characters from `[A-Za-z0-9._-]`, because the id becomes an artifact and directory name. Any other id fails closed.
+
+This repository runs that check on a schedule and on pull requests, on standard GitHub-hosted runners, with `parallel: true`. Other repositories stay opt-in. A repository turns the workflow on with a catalog at `.ci/plants/catalog.json` and a caller workflow only after evidence that the negative control is green and each plant goes red for the expected reason. That evidence is a `planted-failures.json` from the run. The repository owner decides, after the shared-workflows maintainer reviews that evidence. `timeout-minutes` is required. Plants should use the fast gate only.
 
 ## How to roll out a change safely
 

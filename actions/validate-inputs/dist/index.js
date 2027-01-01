@@ -59,6 +59,7 @@ async function run() {
     "node",
     "dotnet",
     "force-isolation",
+    "parallel",
   ]) {
     const raw = core.getInput(name);
     if (raw) {
