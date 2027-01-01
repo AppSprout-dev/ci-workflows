@@ -192,6 +192,7 @@ cache_slot=""
 if is_fork_pr; then
   fork_scratch="${cache_root}/untrusted/${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-job}"
   mkdir -p "${fork_scratch}"
+  write_scratch_owner "${fork_scratch}"
   printf 'runner-env: fork pull request uses scratch cache %s and does not write the trusted runner cache\n' "${fork_scratch}"
 else
   cache_slot="$(claim_target_slot "${cache_root}")"

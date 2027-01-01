@@ -11,10 +11,72 @@ const fs = __nccwpck_require__(24);
 const path = __nccwpck_require__(760);
 const core = __nccwpck_require__(536);
 const { errorMessage } = __nccwpck_require__(357);
-const { parseBoolean } = __nccwpck_require__(844);
+const { parseBoolean, parseTestSelect } = __nccwpck_require__(844);
 const { loadConfig, buildMap, readMap, writeMap, selectTests } = __nccwpck_require__(219);
+const { scoreWouldHaveMissed } = __nccwpck_require__(670);
+
+/**
+ * @param {string} outputPath
+ * @returns {Record<string, unknown>}
+ */
+function readReport(outputPath) {
+  if (!fs.existsSync(outputPath)) {
+    return {};
+  }
+  const raw = JSON.parse(fs.readFileSync(outputPath, "utf8"));
+  return raw && typeof raw === "object" ? raw : {};
+}
+
+async function scoreReport() {
+  const workdir = core.getInput("working-directory") || ".";
+  const outputPath = path.resolve(workdir, core.getInput("output-path") || "test-select.json");
+  const junitPath = core.getInput("junit-path") || process.env.CI_JUNIT_PATH || "";
+  const existing = readReport(outputPath);
+  const scored = scoreWouldHaveMissed(
+    {
+      mode: String(existing.mode || "full"),
+      selected: existing.selected,
+      language: String(existing.language || "pytest"),
+    },
+    junitPath,
+  );
+  const report = {
+    ...existing,
+    select_mode: "report",
+    ran: "full",
+    would_have_missed: scored.would_have_missed,
+    missed_tests: scored.missed_tests,
+    junit_status: scored.junit_status,
+  };
+  fs.writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
+  core.setOutput("would-have-missed", scored.would_have_missed == null ? "" : String(scored.would_have_missed));
+  const missedLabel =
+    scored.would_have_missed == null
+      ? `unknown (${scored.junit_status})`
+      : scored.would_have_missed
+        ? `yes: ${scored.missed_tests.join(", ")}`
+        : "no";
+  core.info(`test-select: report; ran full suite; would-have-missed ${missedLabel}`);
+  await core.summary
+    .addHeading("test-select report", 2)
+    .addList([
+      "select_mode: report",
+      "ran: full suite",
+      `would-be mode: ${existing.mode || "full"}`,
+      `reason: ${existing.reason || ""}`,
+      `would-have-missed: ${missedLabel}`,
+      "report mode never skips tests",
+    ])
+    .write();
+}
 
 async function run() {
+  const phase = core.getInput("phase") || "select";
+  if (phase === "score") {
+    await scoreReport();
+    return;
+  }
+
   const workdir = core.getInput("working-directory") || ".";
   const config = loadConfig(workdir, core.getInput("config") || ".ci/test-select.json");
   const mapPath = path.resolve(workdir, core.getInput("map-path") || config.map_path);
@@ -23,6 +85,7 @@ async function run() {
   const eventName = core.getInput("event-name") || process.env.GITHUB_EVENT_NAME || "";
   const ref = core.getInput("ref") || process.env.GITHUB_REF || "";
   const integrationBranch = core.getInput("integration-branch") || "main";
+  const selectMode = parseTestSelect(core.getInput("select-mode") || "enforce");
   const decision = selectTests({
     workdir,
     config,
@@ -42,6 +105,7 @@ async function run() {
     core.info(`test-select: refreshed map at ${mapPath}`);
   }
 
+  const runMode = selectMode === "report" ? "full" : decision.mode;
   const report = {
     mode: decision.mode,
     reason: decision.reason,
@@ -49,6 +113,9 @@ async function run() {
     fail_closed: decision.fail_closed,
     event: eventName,
     map_path: mapPath,
+    language: config.language,
+    select_mode: selectMode === "off" ? "enforce" : selectMode,
+    ran: runMode,
   };
   fs.writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
   core.setOutput("mode", decision.mode);
@@ -56,14 +123,19 @@ async function run() {
   core.setOutput("args", decision.args);
   core.setOutput("selected", JSON.stringify(decision.selected));
   core.setOutput("map-path", mapPath);
-  core.info(`test-select: ${decision.mode}; ${decision.reason}`);
+  core.setOutput("run-mode", runMode);
+  const modeLabel = selectMode === "report" ? `report (would-be ${decision.mode})` : decision.mode;
+  core.info(`test-select: ${modeLabel}; ${decision.reason}`);
   await core.summary
     .addHeading("test-select", 2)
     .addList([
+      `select_mode: ${report.select_mode}`,
       `mode: ${decision.mode}`,
+      `ran: ${runMode === "full" ? "full suite" : "subset"}`,
       `reason: ${decision.reason}`,
       decision.selected.length ? `selected: ${decision.selected.join(", ")}` : "selected: full suite",
-    ])
+      selectMode === "report" ? "report mode never skips tests" : "",
+    ].filter(Boolean))
     .write();
 }
 
@@ -72,6 +144,7 @@ if (require.main === require.cache[eval('__filename')]) {
     core.setOutput("mode", "full");
     core.setOutput("reason", `selector error: ${errorMessage(err)}`);
     core.setOutput("args", "");
+    core.setOutput("run-mode", "full");
     core.info(`test-select: full; selector error: ${errorMessage(err)}`);
   });
 }
@@ -666,6 +739,80 @@ function selectCargoTests(input) {
 }
 
 /**
+ * Split a command string into argv, honoring quotes and escapes.
+ * @param {string} command
+ * @returns {string[]}
+ */
+function splitCommandArgv(command) {
+  /** @type {string[]} */
+  const tokens = [];
+  let token = "";
+  let quote = "";
+  let started = false;
+  const text = String(command || "");
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (quote) {
+      if (quote === "'") {
+        if (c === "'") {
+          quote = "";
+        } else {
+          token += c;
+        }
+      } else if (c === '"') {
+        quote = "";
+      } else if (c === "\\" && i + 1 < text.length) {
+        i += 1;
+        token += text[i];
+      } else {
+        token += c;
+      }
+      started = true;
+      continue;
+    }
+    if (c === " " || c === "\t" || c === "\n") {
+      if (started) {
+        tokens.push(token);
+        token = "";
+        started = false;
+      }
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      started = true;
+      continue;
+    }
+    if (c === "\\" && i + 1 < text.length) {
+      i += 1;
+      token += text[i];
+      started = true;
+      continue;
+    }
+    token += c;
+    started = true;
+  }
+  if (started) {
+    tokens.push(token);
+  }
+  return tokens;
+}
+
+/**
+ * @param {string} token
+ * @returns {string}
+ */
+function quoteCommandArg(token) {
+  if (token === "") {
+    return "''";
+  }
+  if (/^[A-Za-z0-9_./:=+-]+$/.test(token)) {
+    return token;
+  }
+  return `'${token.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
  * @param {string} command
  * @param {string} args
  * @returns {string}
@@ -675,14 +822,16 @@ function applyCargoSelection(command, args) {
   if (!args) {
     return trimmed;
   }
-  const rewritten = trimmed.replace(/(^|\s)--workspace(\s|$)/g, " ").replace(/(^|\s)--all(\s|$)/g, " ").replace(/\s+/g, " ").trim();
-  const dash = rewritten.search(/\s--(\s|$)/);
-  if (dash >= 0) {
-    const head = rewritten.slice(0, dash).trim();
-    const tail = rewritten.slice(dash).trim();
-    return `${head} ${args} ${tail}`.replace(/\s+/g, " ").trim();
-  }
-  return `${rewritten} ${args}`.trim();
+  const tokens = splitCommandArgv(trimmed);
+  const dash = tokens.indexOf("--");
+  const head = dash >= 0 ? tokens.slice(0, dash) : tokens.slice();
+  const tail = dash >= 0 ? tokens.slice(dash) : [];
+  const filtered = head.filter((token) => token !== "--workspace" && token !== "--all");
+  const extra = String(args)
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  return [...filtered, ...extra, ...tail].map(quoteCommandArg).join(" ");
 }
 
 module.exports = {
@@ -699,6 +848,7 @@ module.exports = {
   cargoEnvironmentMatches,
   cargoRequiresFullSuite,
   selectCargoTests,
+  splitCommandArgv,
   applyCargoSelection,
 };
 
@@ -769,6 +919,446 @@ function matchesAny(relPath, patterns) {
 }
 
 module.exports = { globToRegExp, matchesAny };
+
+
+/***/ },
+
+/***/ 664
+(module) {
+
+
+
+/**
+ * @param {unknown} text
+ * @returns {string}
+ */
+function decode(text) {
+  return String(text || "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+/**
+ * @param {string} tag
+ * @param {string} name
+ * @returns {string}
+ */
+function attr(tag, name) {
+  const match = tag.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*"([^"]*)"`, "i"));
+  if (match) {
+    return decode(match[1]);
+  }
+  const single = tag.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*'([^']*)'`, "i"));
+  return single ? decode(single[1]) : "";
+}
+
+/**
+ * @param {unknown} xml
+ * @returns {string}
+ */
+function stripBom(xml) {
+  return String(xml || "").replace(/^\uFEFF/, "");
+}
+
+/**
+ * @param {unknown} xml
+ * @returns {string}
+ */
+function suiteName(xml) {
+  const text = stripBom(xml);
+  const match = text.match(/<testsuite\b([^>]*)>/i);
+  return match ? attr(match[1], "name") : "";
+}
+
+/**
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+function parseCount(value) {
+  const text = String(value || "").trim();
+  if (!text) {
+    return null;
+  }
+  if (!/^[0-9]+$/.test(text)) {
+    return null;
+  }
+  return Number(text);
+}
+
+/**
+ * @param {string} xml
+ * @returns {{ start: number, end: number, attrs: string, inner: string }[]}
+ */
+function topLevelSuites(xml) {
+  /** @type {{ start: number, end: number, attrs: string, inner: string }[]} */
+  const suites = [];
+  const openRe = /<testsuite\b([^>]*)>/gi;
+  let match;
+  while ((match = openRe.exec(xml))) {
+    const start = match.index;
+    const attrs = match[1] || "";
+    const selfClosing = /\/\s*$/.test(attrs);
+    if (selfClosing) {
+      suites.push({ start, end: openRe.lastIndex, attrs, inner: "" });
+      continue;
+    }
+    const close = xml.toLowerCase().indexOf("</testsuite>", openRe.lastIndex);
+    if (close < 0) {
+      return [];
+    }
+    const end = close + "</testsuite>".length;
+    suites.push({ start, end, attrs, inner: xml.slice(openRe.lastIndex, close) });
+    openRe.lastIndex = end;
+  }
+  return suites;
+}
+
+/**
+ * Count tests from JUnit XML. Does not change failure parsing.
+ *
+ * @param {unknown} xml
+ * @returns {{ status: "counted" | "error", executed: number | null, skipped: number | null, failed: number | null, message: string }}
+ */
+function parseJunitCounts(xml) {
+  const text = stripBom(xml);
+  if (!String(text).trim()) {
+    return { status: "error", executed: null, skipped: null, failed: null, message: "JUnit file is empty" };
+  }
+  if (!/<testsuites?\b/i.test(text) && !/<testcase\b/i.test(text)) {
+    return { status: "error", executed: null, skipped: null, failed: null, message: "JUnit file has no testsuite" };
+  }
+
+  const suitesTag = text.match(/<testsuites\b([^>]*)>/i);
+  if (suitesTag) {
+    const tests = parseCount(attr(suitesTag[1], "tests"));
+    const skipped = parseCount(attr(suitesTag[1], "skipped")) || 0;
+    const failures = parseCount(attr(suitesTag[1], "failures")) || 0;
+    const errors = parseCount(attr(suitesTag[1], "errors")) || 0;
+    if (tests != null) {
+      if (skipped > tests) {
+        return {
+          status: "error",
+          executed: null,
+          skipped: null,
+          failed: null,
+          message: "JUnit skipped count is larger than tests",
+        };
+      }
+      return {
+        status: "counted",
+        executed: tests - skipped,
+        skipped,
+        failed: failures + errors,
+        message: "junit testsuites attributes",
+      };
+    }
+  }
+
+  const suites = topLevelSuites(text);
+  if (suites.length) {
+    let tests = 0;
+    let skipped = 0;
+    let failed = 0;
+    let sawTests = false;
+    for (const suite of suites) {
+      const suiteTests = parseCount(attr(suite.attrs, "tests"));
+      const suiteSkipped = parseCount(attr(suite.attrs, "skipped"));
+      const suiteFailures = parseCount(attr(suite.attrs, "failures")) || 0;
+      const suiteErrors = parseCount(attr(suite.attrs, "errors")) || 0;
+      if (suiteTests == null) {
+        const cases = suite.inner.match(/<testcase\b/gi) || [];
+        const skippedCases = suite.inner.match(/<skipped\b/gi) || [];
+        tests += cases.length;
+        skipped += skippedCases.length;
+        failed += (suite.inner.match(/<(failure|error)\b/gi) || []).length;
+        sawTests = true;
+        continue;
+      }
+      sawTests = true;
+      tests += suiteTests;
+      skipped += suiteSkipped || 0;
+      failed += suiteFailures + suiteErrors;
+    }
+    if (!sawTests) {
+      return { status: "error", executed: null, skipped: null, failed: null, message: "JUnit counts are missing" };
+    }
+    if (skipped > tests) {
+      return {
+        status: "error",
+        executed: null,
+        skipped: null,
+        failed: null,
+        message: "JUnit skipped count is larger than tests",
+      };
+    }
+    return {
+      status: "counted",
+      executed: tests - skipped,
+      skipped,
+      failed,
+      message: "junit testsuite attributes",
+    };
+  }
+
+  const cases = text.match(/<testcase\b[\s\S]*?(?:\/>|<\/testcase>)/gi) || [];
+  if (!cases.length) {
+    return { status: "error", executed: null, skipped: null, failed: null, message: "JUnit file has no test cases or counts" };
+  }
+  let skipped = 0;
+  let failed = 0;
+  for (const item of cases) {
+    if (/<skipped\b/i.test(item)) {
+      skipped += 1;
+    } else if (/<(failure|error)\b/i.test(item)) {
+      failed += 1;
+    }
+  }
+  return {
+    status: "counted",
+    executed: cases.length - skipped,
+    skipped,
+    failed,
+    message: "junit testcase elements",
+  };
+}
+
+/**
+ * @param {unknown} xml
+ * @returns {{ test_id: string | null, message: string, expected: string | null, actual: string | null, log_excerpt: string[] }[]}
+ */
+function parseJunit(xml) {
+  /** @type {{ test_id: string | null, message: string, expected: string | null, actual: string | null, log_excerpt: string[] }[]} */
+  const failures = [];
+  const text = stripBom(xml);
+  const caseRe = /<testcase\b([^>]*)\/>|<testcase\b([^>]*)>([\s\S]*?)<\/testcase>/gi;
+  let match;
+  while ((match = caseRe.exec(text))) {
+    const attrs = match[1] || match[2] || "";
+    const body = match[3] || "";
+    const classname = attr(attrs, "classname");
+    const name = attr(attrs, "name");
+    const testId = classname && name ? `${classname}::${name}` : name || classname;
+    const failMatch = body.match(/<(failure|error)\b([^>]*)\/>|<(failure|error)\b([^>]*)>([\s\S]*?)<\/\3>/i);
+    if (!failMatch) {
+      continue;
+    }
+    const failAttrs = failMatch[2] || failMatch[4] || "";
+    const failBody = decode((failMatch[5] || "").trim());
+    const message = attr(failAttrs, "message") || failBody.split(/\r?\n/)[0] || "failure";
+    failures.push({
+      test_id: testId || null,
+      message,
+      expected: attr(failAttrs, "expected") || null,
+      actual: attr(failAttrs, "actual") || null,
+      log_excerpt: failBody ? failBody.split(/\r?\n/) : [],
+    });
+  }
+  return failures;
+}
+
+/**
+ * Failed JUnit cases with the attributes needed to match a selection.
+ *
+ * @param {unknown} xml
+ * @returns {{ test_id: string | null, classname: string, name: string, file: string }[]}
+ */
+function parseJunitFailedCases(xml) {
+  /** @type {{ test_id: string | null, classname: string, name: string, file: string }[]} */
+  const failures = [];
+  const text = stripBom(xml);
+  const caseRe = /<testcase\b([^>]*)\/>|<testcase\b([^>]*)>([\s\S]*?)<\/testcase>/gi;
+  let match;
+  while ((match = caseRe.exec(text))) {
+    const attrs = match[1] || match[2] || "";
+    const body = match[3] || "";
+    if (!/<(failure|error)\b/i.test(body)) {
+      continue;
+    }
+    const classname = attr(attrs, "classname");
+    const name = attr(attrs, "name");
+    const testId = classname && name ? `${classname}::${name}` : name || classname;
+    failures.push({
+      test_id: testId || null,
+      classname,
+      name,
+      file: attr(attrs, "file"),
+    });
+  }
+  return failures;
+}
+
+module.exports = { parseJunit, parseJunitCounts, parseJunitFailedCases, suiteName, stripBom };
+
+
+/***/ },
+
+/***/ 670
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+const fs = __nccwpck_require__(24);
+const { parseJunitFailedCases, stripBom } = __nccwpck_require__(664);
+
+/**
+ * @param {string} value
+ * @returns {string}
+ */
+function posix(value) {
+  return String(value || "").replace(/\\/g, "/");
+}
+
+/**
+ * @param {string} selected
+ * @returns {string}
+ */
+function pytestModule(selected) {
+  return posix(selected)
+    .replace(/\.py$/i, "")
+    .replace(/\//g, ".");
+}
+
+/**
+ * @param {{ test_id: string | null, classname: string, name: string, file: string }} failure
+ * @param {string[]} selected
+ * @returns {boolean}
+ */
+function pytestFailureSelected(failure, selected) {
+  const file = posix(failure.file);
+  const classname = String(failure.classname || "");
+  const testId = String(failure.test_id || "");
+  for (const item of selected) {
+    const rel = posix(item);
+    const moduleName = pytestModule(rel);
+    if (file && (file === rel || file.endsWith(`/${rel}`) || rel.endsWith(`/${file}`))) {
+      return true;
+    }
+    if (classname === moduleName || classname.startsWith(`${moduleName}.`)) {
+      return true;
+    }
+    if (testId === moduleName || testId.startsWith(`${moduleName}::`) || testId.startsWith(`${moduleName}.`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * @param {{ test_id: string | null, classname: string, name: string, file: string }} failure
+ * @param {string[]} selected
+ * @returns {boolean}
+ */
+function cargoFailureSelected(failure, selected) {
+  const haystack = [failure.classname, failure.name, failure.test_id, failure.file]
+    .map((item) => String(item || ""))
+    .join(" ");
+  for (const crate of selected) {
+    const name = String(crate || "");
+    if (!name) {
+      continue;
+    }
+    const token = new RegExp(`(?:^|[^A-Za-z0-9_])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[^A-Za-z0-9_]|::)`);
+    if (token.test(haystack) || haystack.startsWith(`${name}::`) || haystack === name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Score a report-mode full suite against the selection enforce would have used.
+ *
+ * @param {{ mode?: string, selected?: unknown, language?: string }} selection
+ * @param {string} junitPath
+ * @returns {{ would_have_missed: boolean | null, missed_tests: string[], junit_status: string, ran: string }}
+ */
+function scoreWouldHaveMissed(selection, junitPath) {
+  const ran = "full";
+  if (!junitPath || !fs.existsSync(junitPath)) {
+    return { would_have_missed: null, missed_tests: [], junit_status: "missing", ran };
+  }
+  let xml = "";
+  try {
+    xml = stripBom(fs.readFileSync(junitPath, "utf8"));
+  } catch {
+    return { would_have_missed: null, missed_tests: [], junit_status: "unreadable", ran };
+  }
+  if (!String(xml).trim()) {
+    return { would_have_missed: null, missed_tests: [], junit_status: "empty", ran };
+  }
+  const mode = String((selection && selection.mode) || "full");
+  const selectedRaw = selection && Array.isArray(selection.selected) ? selection.selected : [];
+  const selected = selectedRaw.map((item) => String(item));
+  if (mode !== "subset" || selected.length === 0) {
+    return { would_have_missed: false, missed_tests: [], junit_status: "counted", ran };
+  }
+  const language = String((selection && selection.language) || "pytest");
+  const failures = parseJunitFailedCases(xml);
+  /** @type {string[]} */
+  const missed = [];
+  for (const failure of failures) {
+    const inside =
+      language === "cargo" ? cargoFailureSelected(failure, selected) : pytestFailureSelected(failure, selected);
+    if (!inside) {
+      missed.push(failure.test_id || failure.name || failure.classname || "(unnamed failure)");
+    }
+  }
+  return {
+    would_have_missed: missed.length > 0,
+    missed_tests: missed,
+    junit_status: "counted",
+    ran,
+  };
+}
+
+/**
+ * Report-mode reuse never skips. Enforce decisions stay on reuseDecision.
+ *
+ * @param {{ skip: boolean, outcome: string, reason: string, reused_from_run?: string }} decision
+ * @returns {{ skip: boolean, outcome: string, reason: string, reused_from_run: string, would_reuse: boolean, prediction: string, reuse_mode: string }}
+ */
+function reportReuseLookup(decision) {
+  const wouldReuse = Boolean(decision && decision.skip);
+  const source = wouldReuse ? String(decision.reused_from_run || "") : "";
+  return {
+    skip: false,
+    outcome: "ran",
+    reason: wouldReuse
+      ? `would reuse from run ${source || "(unknown)"}; report mode still runs the job`
+      : `${decision.reason}; report mode still runs the job`,
+    reused_from_run: source,
+    would_reuse: wouldReuse,
+    prediction: wouldReuse ? "would-reuse" : "would-run",
+    reuse_mode: "report",
+  };
+}
+
+/**
+ * @param {{ would_reuse?: boolean, real_result?: string }} input
+ * @returns {{ real_result: string, reuse_would_have_been_correct: boolean | null }}
+ */
+function scoreReuseMatch(input) {
+  const real = String((input && input.real_result) || "").toLowerCase();
+  const realResult = real === "success" ? "success" : real === "cancelled" ? "cancelled" : "failure";
+  if (!input || !input.would_reuse) {
+    return { real_result: realResult, reuse_would_have_been_correct: null };
+  }
+  return {
+    real_result: realResult,
+    reuse_would_have_been_correct: realResult === "success",
+  };
+}
+
+module.exports = {
+  scoreWouldHaveMissed,
+  reportReuseLookup,
+  scoreReuseMatch,
+  pytestFailureSelected,
+  cargoFailureSelected,
+};
 
 
 /***/ },
@@ -1988,8 +2578,8 @@ function parseZeroWorkGuard(raw) {
  */
 function parseTestSelect(raw) {
   const text = textOf(raw).trim() || "off";
-  if (text !== "off" && text !== "enforce") {
-    throw new Error(`test-select must be off or enforce; got ${JSON.stringify(raw)}`);
+  if (text !== "off" && text !== "enforce" && text !== "report") {
+    throw new Error(`test-select must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -2000,8 +2590,8 @@ function parseTestSelect(raw) {
  */
 function parseResultReuse(raw) {
   const text = textOf(raw).trim() || "off";
-  if (text !== "off" && text !== "enforce") {
-    throw new Error(`result-reuse must be off or enforce; got ${JSON.stringify(raw)}`);
+  if (text !== "off" && text !== "enforce" && text !== "report") {
+    throw new Error(`result-reuse must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }

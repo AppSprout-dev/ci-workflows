@@ -634,8 +634,8 @@ function parseZeroWorkGuard(raw) {
  */
 function parseTestSelect(raw) {
   const text = textOf(raw).trim() || "off";
-  if (text !== "off" && text !== "enforce") {
-    throw new Error(`test-select must be off or enforce; got ${JSON.stringify(raw)}`);
+  if (text !== "off" && text !== "enforce" && text !== "report") {
+    throw new Error(`test-select must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -646,8 +646,8 @@ function parseTestSelect(raw) {
  */
 function parseResultReuse(raw) {
   const text = textOf(raw).trim() || "off";
-  if (text !== "off" && text !== "enforce") {
-    throw new Error(`result-reuse must be off or enforce; got ${JSON.stringify(raw)}`);
+  if (text !== "off" && text !== "enforce" && text !== "report") {
+    throw new Error(`result-reuse must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }

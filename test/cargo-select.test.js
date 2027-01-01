@@ -223,6 +223,32 @@ describe("cargo test selection", () => {
     fs.rmSync(bin, { recursive: true, force: true });
   });
 
+  it("does not treat a quoted -- as the cargo argument separator", () => {
+    assert.equal(
+      applyCargoSelection('cargo test --workspace --features "foo -- bar" -- --nocapture', "-p alpha"),
+      "cargo test --features 'foo -- bar' -p alpha -- --nocapture",
+    );
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "fake-cargo-quoted-"));
+    fs.writeFileSync(
+      path.join(bin, "cargo"),
+      "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\"\n",
+    );
+    fs.chmodSync(path.join(bin, "cargo"), 0o755);
+    const ran = spawnSync("bash", [path.resolve(__dirname, "..", "tools/run-selected-tests.sh")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        TEST_COMMAND: `${bin}/cargo test --workspace --features "foo -- bar" -- --nocapture`,
+        TEST_SELECT_MODE: "subset",
+        TEST_SELECT_ARGS: "-p alpha",
+      },
+    });
+    assert.equal(ran.status, 0, ran.stderr || ran.stdout);
+    assert.match(ran.stdout, /(?:^|\n)test --features foo -- bar -p alpha -- --nocapture(?:\n|$)/);
+    fs.rmSync(bin, { recursive: true, force: true });
+  });
+
   it("runs the full suite when an unmapped root-workspace file changes", () => {
     const fixture = path.resolve(__dirname, "..", "fixtures", "cargo-root-workspace");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cargo-root-"));

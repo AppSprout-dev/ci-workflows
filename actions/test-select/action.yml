@@ -2,7 +2,7 @@ name: test-select
 description: >
   Select the pytest files or cargo crates a pull request can affect. Fail
   closed to the full suite when the map, environment, or changed files cannot
-  be trusted.
+  be trusted. Report mode records that selection and still runs the full suite.
 author: AppSprout-dev
 inputs:
   config:
@@ -41,17 +41,33 @@ inputs:
     description: Path to write test-select.json.
     required: false
     default: test-select.json
+  select-mode:
+    description: off, report, or enforce. Report computes the same selection as enforce and still runs the full suite.
+    required: false
+    default: enforce
+  phase:
+    description: select computes the selection. score reads the full-suite JUnit in report mode.
+    required: false
+    default: select
+  junit-path:
+    description: Full-suite JUnit path used when phase is score.
+    required: false
+    default: ""
 outputs:
   mode:
-    description: full or subset.
+    description: full or subset. In report mode this is the selection enforce would have used.
   reason:
     description: Why this selection was chosen.
   args:
-    description: Space-separated pytest files or cargo -p arguments when mode is subset.
+    description: Space-separated pytest files or cargo -p arguments when mode is subset. Report mode still records these arguments and does not apply them.
   selected:
     description: JSON array of selected test files.
   map-path:
     description: Map path that was read or written.
+  run-mode:
+    description: full or subset. Report mode always reports full.
+  would-have-missed:
+    description: true when a full-suite failure sat outside the report-mode selection.
 runs:
   using: node24
   main: dist/index.js

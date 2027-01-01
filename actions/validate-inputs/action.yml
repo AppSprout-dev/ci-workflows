@@ -83,7 +83,7 @@ inputs:
     required: false
     default: "false"
   test-select:
-    description: off or enforce. Empty is off.
+    description: off, enforce, or report. Empty is off.
     required: false
     default: ""
   check-test-select:
@@ -91,7 +91,7 @@ inputs:
     required: false
     default: "false"
   result-reuse:
-    description: off or enforce. Empty is off.
+    description: off, enforce, or report. Empty is off.
     required: false
     default: ""
   check-result-reuse:

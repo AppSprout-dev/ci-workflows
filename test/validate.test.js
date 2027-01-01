@@ -11,6 +11,8 @@ const {
   parseNonNegativeInt,
   parsePositiveInt,
   parseZeroWorkGuard,
+  parseTestSelect,
+  parseResultReuse,
 } = require("../lib/validate");
 
 describe("input validation", () => {
@@ -75,6 +77,17 @@ describe("input validation", () => {
     assert.equal(parseZeroWorkGuard("report"), "report");
     assert.equal(parseZeroWorkGuard("enforce"), "enforce");
     assert.throws(() => parseZeroWorkGuard("on"), /zero-work-guard must be off, enforce, or report/);
+  });
+
+  it("accepts only off, report, or enforce for test-select and result-reuse", () => {
+    assert.equal(parseTestSelect(""), "off");
+    assert.equal(parseTestSelect("report"), "report");
+    assert.equal(parseTestSelect("enforce"), "enforce");
+    assert.throws(() => parseTestSelect("on"), /test-select must be off, enforce, or report/);
+    assert.equal(parseResultReuse(""), "off");
+    assert.equal(parseResultReuse("report"), "report");
+    assert.equal(parseResultReuse("enforce"), "enforce");
+    assert.throws(() => parseResultReuse("shadow"), /result-reuse must be off, enforce, or report/);
   });
 
   it("keeps repeats as an integer of 1 or more", () => {

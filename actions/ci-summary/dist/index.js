@@ -465,6 +465,33 @@ async function run() {
   } else {
     summaryWriter.addRaw("No failed jobs.\n");
   }
+  const selection = summary.test_selection && typeof summary.test_selection === "object" ? summary.test_selection : null;
+  const reuse = summary.result_reuse && typeof summary.result_reuse === "object" ? summary.result_reuse : null;
+  /** @type {string[]} */
+  const reportLines = [];
+  if (selection && selection.select_mode === "report") {
+    const missed =
+      selection.would_have_missed == null
+        ? `unknown (${selection.junit_status || "no JUnit"})`
+        : selection.would_have_missed
+          ? `yes: ${Array.isArray(selection.missed_tests) ? selection.missed_tests.join(", ") : ""}`
+          : "no";
+    reportLines.push(`test-select report ran the full suite; would-have-missed: ${missed}`);
+  }
+  if (reuse && reuse.reuse_mode === "report") {
+    const correct =
+      reuse.reuse_would_have_been_correct == null
+        ? "not applicable"
+        : reuse.reuse_would_have_been_correct
+          ? "yes"
+          : "no";
+    reportLines.push(
+      `result-reuse report ran the job; would-reuse: ${reuse.would_reuse ? "yes" : "no"}; source run: ${reuse.reused_from_run || "none"}; reuse would have been correct: ${correct}`,
+    );
+  }
+  if (reportLines.length) {
+    summaryWriter.addHeading("Report mode", 3).addList(reportLines);
+  }
   await summaryWriter.write();
 }
 
@@ -1243,7 +1270,38 @@ function parseJunit(xml) {
   return failures;
 }
 
-module.exports = { parseJunit, parseJunitCounts, suiteName, stripBom };
+/**
+ * Failed JUnit cases with the attributes needed to match a selection.
+ *
+ * @param {unknown} xml
+ * @returns {{ test_id: string | null, classname: string, name: string, file: string }[]}
+ */
+function parseJunitFailedCases(xml) {
+  /** @type {{ test_id: string | null, classname: string, name: string, file: string }[]} */
+  const failures = [];
+  const text = stripBom(xml);
+  const caseRe = /<testcase\b([^>]*)\/>|<testcase\b([^>]*)>([\s\S]*?)<\/testcase>/gi;
+  let match;
+  while ((match = caseRe.exec(text))) {
+    const attrs = match[1] || match[2] || "";
+    const body = match[3] || "";
+    if (!/<(failure|error)\b/i.test(body)) {
+      continue;
+    }
+    const classname = attr(attrs, "classname");
+    const name = attr(attrs, "name");
+    const testId = classname && name ? `${classname}::${name}` : name || classname;
+    failures.push({
+      test_id: testId || null,
+      classname,
+      name,
+      file: attr(attrs, "file"),
+    });
+  }
+  return failures;
+}
+
+module.exports = { parseJunit, parseJunitCounts, parseJunitFailedCases, suiteName, stripBom };
 
 
 /***/ },
@@ -1742,8 +1800,8 @@ function parseZeroWorkGuard(raw) {
  */
 function parseTestSelect(raw) {
   const text = textOf(raw).trim() || "off";
-  if (text !== "off" && text !== "enforce") {
-    throw new Error(`test-select must be off or enforce; got ${JSON.stringify(raw)}`);
+  if (text !== "off" && text !== "enforce" && text !== "report") {
+    throw new Error(`test-select must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -1754,8 +1812,8 @@ function parseTestSelect(raw) {
  */
 function parseResultReuse(raw) {
   const text = textOf(raw).trim() || "off";
-  if (text !== "off" && text !== "enforce") {
-    throw new Error(`result-reuse must be off or enforce; got ${JSON.stringify(raw)}`);
+  if (text !== "off" && text !== "enforce" && text !== "report") {
+    throw new Error(`result-reuse must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }

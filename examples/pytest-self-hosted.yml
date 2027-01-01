@@ -1,6 +1,7 @@
 # Private pytest caller on existing self-hosted Linux runners.
 # Copy to .github/workflows/fast-gate.yml. Leave test-select and result-reuse
 # off until one full-suite run on the integration branch has refreshed the map.
+# Then use report for N pull requests of clean evidence before enforce.
 name: fast-gate
 
 on:

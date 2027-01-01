@@ -42,6 +42,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y powershell
           pwsh -NoProfile -File tools/psscriptanalyzer.ps1
+      - name: Install pytest
+        run: python3 -m pip install --user pytest
       - name: Node tests and dist check
         run: |
           set -euo pipefail
@@ -217,6 +219,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install test dependencies
         run: npm ci
+      - name: Install pytest
+        run: python3 -m pip install --user pytest
       - name: ci-gate fails when a needed job fails
         run: npm test
       - name: paid-gpu guard denies anything other than APPROVED
@@ -909,6 +913,18 @@ jobs:
       - name: Cargo selection, reuse, and local cache fixtures
         run: node --test test/cargo-select.test.js test/v041-fail-closed.test.js test/local-cache.test.js test/pytest-import-forms.test.js
 
+  v042-report-mode-self-test:
+    name: v042-report-mode-self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pytest
+        run: python3 -m pip install --user pytest
+      - name: Confirm cargo is available
+        run: rustc --version && cargo --version
+      - name: Report mode never skips and surfaces would-have-missed
+        run: node --test test/v042-report-mode.test.js
+
   ci-gate:
     name: ci-gate
     if: always()
@@ -944,13 +960,14 @@ jobs:
       - planted-failures-self-test
       - v04-fail-closed-self-test
       - v041-fail-closed-self-test
+      - v042-report-mode-self-test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Require every CI job to succeed
         env:
           INPUT_NEEDS-JSON: ${{ toJSON(needs) }}
-          INPUT_REQUIRED-JOBS: lint,runner-env-linux,runner-env-windows,runner-env-windows-powershell,runner-env-windows-keep-dotnet,gate-and-guard,fast-gate-self-test,mixed-self-test-ran-heavy,static-check-pass-self-test,static-check-pass-ran-heavy,build-before-test-self-test,build-before-test-ran,history-self-test,history-self-test-ran,existing-baseline-self-test,static-check-fail-self-test,static-check-docs-only-skip,docs-only-self-test,static-check-linux,static-check-windows,work-count-linux,work-count-windows,zero-work-enforce-self-test,zero-work-report-self-test,zero-work-off-self-test,zero-work-allow-self-test,zero-work-self-test-results,planted-failures-broken-gate,planted-failures-self-test,v04-fail-closed-self-test,v041-fail-closed-self-test
+          INPUT_REQUIRED-JOBS: lint,runner-env-linux,runner-env-windows,runner-env-windows-powershell,runner-env-windows-keep-dotnet,gate-and-guard,fast-gate-self-test,mixed-self-test-ran-heavy,static-check-pass-self-test,static-check-pass-ran-heavy,build-before-test-self-test,build-before-test-ran,history-self-test,history-self-test-ran,existing-baseline-self-test,static-check-fail-self-test,static-check-docs-only-skip,docs-only-self-test,static-check-linux,static-check-windows,work-count-linux,work-count-windows,zero-work-enforce-self-test,zero-work-report-self-test,zero-work-off-self-test,zero-work-allow-self-test,zero-work-self-test-results,planted-failures-broken-gate,planted-failures-self-test,v04-fail-closed-self-test,v041-fail-closed-self-test,v042-report-mode-self-test
           INPUT_FAIL-CLOSED: "true"
           INPUT_REQUIRE-ALL-NEEDS: "true"
         run: node actions/ci-gate/src/index.js

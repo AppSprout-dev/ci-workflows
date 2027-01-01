@@ -1,6 +1,7 @@
 # Private cargo workspace on existing self-hosted Linux runners.
 # Copy to .github/workflows/fast-gate.yml. Leave test-select, result-reuse,
 # and max-workers unset until one full-suite run has refreshed the map.
+# Then use report for N pull requests of clean evidence before enforce.
 name: fast-gate
 
 on:

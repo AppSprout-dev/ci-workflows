@@ -5,10 +5,54 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 
 const ROOT = path.resolve(__dirname, "..");
 const FIXTURE = path.join(ROOT, "fixtures", "cargo-workspace");
+
+/**
+ * @param {number} ms
+ */
+function sleepMs(ms) {
+  spawnSync("sleep", [String(ms / 1000)]);
+}
+
+/**
+ * @param {string} file
+ * @param {number} timeoutMs
+ */
+function waitForFile(file, timeoutMs) {
+  const started = Date.now();
+  while (!fs.existsSync(file) && Date.now() - started < timeoutMs) {
+    sleepMs(50);
+  }
+  assert.equal(fs.existsSync(file), true, `timed out waiting for ${file}`);
+}
+
+/**
+ * @param {string} cacheRoot
+ * @param {string} readyFile
+ */
+function holdCacheLock(cacheRoot, readyFile) {
+  fs.mkdirSync(cacheRoot, { recursive: true });
+  const lockPath = path.join(cacheRoot, ".setup.lock").replace(/'/g, "''");
+  const ready = readyFile.replace(/'/g, "''");
+  return spawn(
+    "pwsh",
+    [
+      "-NoProfile",
+      "-Command",
+      `
+      $ErrorActionPreference = 'Stop'
+      $lock = [System.IO.File]::Open('${lockPath}', 'OpenOrCreate', 'ReadWrite', 'None')
+      Set-Content -LiteralPath '${ready}' -Value 'ready'
+      Start-Sleep -Seconds 2
+      $lock.Dispose()
+      `,
+    ],
+    { stdio: "ignore" },
+  );
+}
 
 describe("persistent local cache", () => {
   it("keeps cargo target and registry on the runner and skips a GitHub cache restore", () => {
@@ -227,6 +271,10 @@ describe("persistent local cache", () => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-maintain-"));
     const cacheRoot = path.join(work, "cache");
     fs.mkdirSync(path.join(cacheRoot, "target-claims", "slot-1"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheRoot, "target-claims", "slot-1", "owner"),
+      `a test ${Math.floor(Date.now() / 1000)} ${process.pid} 0\n`,
+    );
     fs.mkdirSync(path.join(cacheRoot, "target-claims", "overflow-b-test"), { recursive: true });
     fs.writeFileSync(
       path.join(cacheRoot, "target-claims", "overflow-b-test", "owner"),
@@ -276,4 +324,177 @@ describe("persistent local cache", () => {
     assert.match(envText, /PYTEST_XDIST_AUTO_NUM_WORKERS=2/);
     fs.rmSync(work, { recursive: true, force: true });
   });
+
+  it("expires slot claims whose owning process is gone during maintenance", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-stale-"));
+    const cacheRoot = path.join(work, "cache");
+    const dead = spawnSync("bash", ["-c", "echo $$"], { encoding: "utf8" });
+    const deadPid = String(dead.stdout || "").trim();
+    assert.ok(deadPid);
+    fs.mkdirSync(path.join(cacheRoot, "target-claims", "slot-1"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheRoot, "target-claims", "slot-1", "owner"),
+      `stale test ${Math.floor(Date.now() / 1000)} ${deadPid} 0\n`,
+    );
+    fs.mkdirSync(path.join(cacheRoot, "target-claims", "slot-2"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheRoot, "target-claims", "slot-2", "owner"),
+      `live test ${Math.floor(Date.now() / 1000)} ${process.pid} 0\n`,
+    );
+    fs.mkdirSync(path.join(cacheRoot, "target-slot-1"), { recursive: true });
+    fs.mkdirSync(path.join(cacheRoot, "target-slot-2"), { recursive: true });
+    fs.writeFileSync(path.join(cacheRoot, "target-slot-1", "drop.txt"), "stale-slot\n");
+    fs.writeFileSync(path.join(cacheRoot, "target-slot-2", "keep.txt"), "live-slot\n");
+    const maintain = spawnSync("bash", [path.join(ROOT, "actions/runner-env/local-cache.sh"), "maintain", cacheRoot, "30"], {
+      encoding: "utf8",
+    });
+    assert.equal(maintain.status, 0, maintain.stderr || maintain.stdout);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-claims", "slot-1")), false);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-claims", "slot-2", "owner")), true);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-slot-2", "keep.txt")), true);
+    fs.mkdirSync(path.join(cacheRoot, "target-claims", "slot-3"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheRoot, "target-claims", "slot-3", "owner"),
+      `stale test ${Math.floor(Date.now() / 1000)} ${deadPid} 0\n`,
+    );
+    const pwshMaintain = spawnSync(
+      "pwsh",
+      [
+        "-NoProfile",
+        "-Command",
+        `. '${path.join(ROOT, "actions/runner-env/local-cache.ps1").replace(/'/g, "''")}'; Maintain-LocalCache -CacheRoot '${cacheRoot.replace(/'/g, "''")}' -MaxGb 30`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(pwshMaintain.status, 0, pwshMaintain.stderr || pwshMaintain.stdout);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-claims", "slot-3")), false);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-claims", "slot-2", "owner")), true);
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("collects abandoned fork scratch directories during maintenance", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-scratch-"));
+    const cacheRoot = path.join(work, "cache");
+    const dead = spawnSync("bash", ["-c", "echo $$"], { encoding: "utf8" });
+    const deadPid = String(dead.stdout || "").trim();
+    const abandoned = path.join(cacheRoot, "untrusted", "11-test");
+    const live = path.join(cacheRoot, "untrusted", "22-test");
+    fs.mkdirSync(abandoned, { recursive: true });
+    fs.mkdirSync(live, { recursive: true });
+    fs.writeFileSync(path.join(abandoned, "owner"), `11 test ${Math.floor(Date.now() / 1000)} ${deadPid} 0\n`);
+    fs.writeFileSync(path.join(live, "owner"), `22 test ${Math.floor(Date.now() / 1000)} ${process.pid} 0\n`);
+    fs.writeFileSync(path.join(abandoned, "drop.txt"), "abandoned\n");
+    fs.writeFileSync(path.join(live, "keep.txt"), "live\n");
+    const maintain = spawnSync("bash", [path.join(ROOT, "actions/runner-env/local-cache.sh"), "maintain", cacheRoot, "30"], {
+      encoding: "utf8",
+    });
+    assert.equal(maintain.status, 0, maintain.stderr || maintain.stdout);
+    assert.equal(fs.existsSync(abandoned), false);
+    assert.equal(fs.existsSync(path.join(live, "keep.txt")), true);
+    const abandonedAgain = path.join(cacheRoot, "untrusted", "33-test");
+    fs.mkdirSync(abandonedAgain, { recursive: true });
+    fs.writeFileSync(path.join(abandonedAgain, "owner"), `33 test ${Math.floor(Date.now() / 1000)} ${deadPid} 0\n`);
+    const pwshMaintain = spawnSync(
+      "pwsh",
+      [
+        "-NoProfile",
+        "-Command",
+        `. '${path.join(ROOT, "actions/runner-env/local-cache.ps1").replace(/'/g, "''")}'; Maintain-LocalCache -CacheRoot '${cacheRoot.replace(/'/g, "''")}' -MaxGb 30`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(pwshMaintain.status, 0, pwshMaintain.stderr || pwshMaintain.stdout);
+    assert.equal(fs.existsSync(abandonedAgain), false);
+    assert.equal(fs.existsSync(path.join(live, "keep.txt")), true);
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("releases a claimed slot even when the cache lock cannot be opened", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-release-"));
+    const cacheRoot = path.join(work, "cache");
+    fs.mkdirSync(path.join(cacheRoot, "target-claims", "slot-0"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheRoot, "target-claims", "slot-0", "owner"),
+      `rel test ${Math.floor(Date.now() / 1000)} ${process.pid} 0\n`,
+    );
+    fs.mkdirSync(path.join(cacheRoot, ".setup.lock"));
+    const release = spawnSync("bash", [path.join(ROOT, "actions/runner-env/release-cache.sh")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CI_RUNNER_CACHE_ROOT: cacheRoot,
+        CI_CACHE_SLOT: "0",
+        CI_CACHE_MAX_GB: "30",
+      },
+    });
+    assert.notEqual(release.status, 0);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-claims", "slot-0")), false);
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("waits for a held Windows cache lock instead of failing immediately", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-lock-"));
+    const cacheRoot = path.join(work, "windows-lock-runner");
+    const ready = path.join(work, "lock.ready");
+    const hold = holdCacheLock(cacheRoot, ready);
+    waitForFile(ready, 5000);
+    const started = Date.now();
+    const envFile = path.join(work, "github.env");
+    const outFile = path.join(work, "github.output");
+    fs.writeFileSync(envFile, "");
+    fs.writeFileSync(outFile, "");
+    fs.writeFileSync(path.join(work, "github.path"), "");
+    const setup = spawnSync("pwsh", ["-NoProfile", "-File", path.join(ROOT, "actions/runner-env/setup.ps1")], {
+      encoding: "utf8",
+      timeout: 20000,
+      env: {
+        ...process.env,
+        RUNNER_NAME: "windows-lock-runner",
+        RUNNER_ENVIRONMENT: "self-hosted",
+        GITHUB_ENV: envFile,
+        GITHUB_PATH: path.join(work, "github.path"),
+        GITHUB_OUTPUT: outFile,
+        INPUT_RUST: "false",
+        INPUT_PYTHON_UV: "false",
+        INPUT_NODE: "false",
+        INPUT_DOTNET: "false",
+        INPUT_FORCE_ISOLATION: "true",
+        INPUT_CACHE_ROOT: work,
+        INPUT_CACHE_MAX_GB: "30",
+        USERPROFILE: work,
+      },
+    });
+    hold.kill();
+    assert.equal(setup.status, 0, setup.stderr || setup.stdout);
+    assert.ok(Date.now() - started >= 1500, "setup.ps1 should wait for the held lock");
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("waits for a held Windows lock during release and does not leave the claim", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-release-lock-"));
+    const cacheRoot = path.join(work, "cache");
+    const ready = path.join(work, "lock.ready");
+    fs.mkdirSync(path.join(cacheRoot, "target-claims", "slot-1"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheRoot, "target-claims", "slot-1", "owner"),
+      `rel test ${Math.floor(Date.now() / 1000)} ${process.pid} 0\n`,
+    );
+    const hold = holdCacheLock(cacheRoot, ready);
+    waitForFile(ready, 5000);
+    const release = spawnSync("pwsh", ["-NoProfile", "-File", path.join(ROOT, "actions/runner-env/release-cache.ps1")], {
+      encoding: "utf8",
+      timeout: 20000,
+      env: {
+        ...process.env,
+        CI_RUNNER_CACHE_ROOT: cacheRoot,
+        CI_CACHE_SLOT: "1",
+        CI_CACHE_MAX_GB: "30",
+      },
+    });
+    hold.kill();
+    assert.equal(release.status, 0, release.stderr || release.stdout);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-claims", "slot-1")), false);
+    fs.rmSync(work, { recursive: true, force: true });
+  });
 });
+

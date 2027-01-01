@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.2
+
+Report mode for affected-test selection and result reuse, so a caller can collect evidence before enforce.
+
+- `test-select` and `result-reuse` accept `report` as well as `off` and `enforce`. Defaults stay `off`. Enforce behavior is unchanged.
+- `test-select: report` computes the same selection and reason as enforce, writes them to the job summary and `ci-summary.json` marked report, and still runs the full suite. After the full run it records whether any JUnit failure sat outside that selection.
+- `result-reuse: report` computes the key, looks up a matching passing record, records would-reuse and the source run, and still runs the job. After the job it records whether the real result matched, so a later enforce decision can be judged.
+- Report mode never skips tests or jobs. A would-have-missed failure is surfaced in the job summary and `ci-summary.json`.
+- Migration guides ask callers to run report first, then enforce after N pull requests of clean evidence.
+- Windows `runner-env` waits and retries `.setup.lock` the same way the Unix path waits on `flock`, so a setup that overlaps a release does not fail on the first sharing violation.
+- Windows cache lock wait no longer gives up after 10 minutes. Setup can hold the lock through toolchain installs. Release still drops the claimed slot if it throws.
+- Cache maintenance expires slot and overflow claims whose owning process or job is gone, including when the cache is under budget.
+- Abandoned untrusted or fork scratch directories are collected during maintenance once their owner is gone.
+- Selected cargo `-p` flags are inserted before the real `--` separator. A quoted ` -- ` inside an earlier argument is left alone.
+
+The maintainer tags `v0.4.2` and moves `v0` after review. This change does not create those tags.
+
 ## 0.4.1
 
 Cargo fail-closed reuse, crate-level affected-test selection, a persistent per-runner local cache, and an optional worker cap.

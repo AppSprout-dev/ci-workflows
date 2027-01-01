@@ -17,8 +17,28 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 | `failed_jobs` | array | One entry per failed job, or per failed JUnit test when XML is present. |
 | `static_check` | object | Optional. Present only when fast-gate static-check ran or was skipped as docs-only. |
 | `zero_work_guard` | object | Optional. Present only when `zero-work-guard` is `report` or `enforce`. |
-| `test_selection` | object | Optional. Present when test-select ran. Records `mode`, `reason`, and selected files. |
-| `result_reuse` | object | Optional. Present when result-reuse ran. Records whether the job ran or reused a prior result. |
+| `test_selection` | object | Optional. Present when test-select ran. Records `mode`, `reason`, and selected files. Report mode also records `select_mode: report`, `ran: full`, and `would_have_missed`. |
+| `result_reuse` | object | Optional. Present when result-reuse ran. Records whether the job ran or reused a prior result. Report mode also records `would_reuse`, the source run, and whether reuse would have been correct. |
+
+### `test_selection` report fields
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `select_mode` | string | `report` or `enforce`. |
+| `ran` | string | `full` or `subset`. Report mode always records `full`. |
+| `would_have_missed` | boolean or null | True when a full-suite JUnit failure sat outside the selection enforce would have used. Null when JUnit is missing. |
+| `missed_tests` | array of strings | Failed test ids outside that selection. |
+| `junit_status` | string | `counted`, `missing`, `empty`, or `unreadable`. |
+
+### `result_reuse` report fields
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `reuse_mode` | string | `report` or `enforce`. |
+| `would_reuse` | boolean | True when a matching passing record exists. Report mode still runs the job. |
+| `prediction` | string | `would-reuse` or `would-run` in report mode. |
+| `real_result` | string | `success`, `failure`, or `cancelled` after the job ran. |
+| `reuse_would_have_been_correct` | boolean or null | True when report mode would have reused and the real result passed. False when it would have reused and the real result failed. Null when reuse would have run the job. |
 
 ### `jobs[]`
 
