@@ -65,7 +65,7 @@ function parseArgs(argv) {
 
 /**
  * @param {string} eventPath
- * @returns {{ owner: string, repo: string, number: number, action: string } | null}
+ * @returns {{ owner: string, repo: string, number: number, action: string, removedLabel: string } | null}
  */
 function targetFromEvent(eventPath) {
   if (!eventPath || !fs.existsSync(eventPath)) {
@@ -83,7 +83,13 @@ function targetFromEvent(eventPath) {
   if (!owner || !repo || !number) {
     return null;
   }
-  return { owner, repo, number, action: textOf(payload.action) };
+  return {
+    owner,
+    repo,
+    number,
+    action: textOf(payload.action),
+    removedLabel: textOf(payload.label && payload.label.name),
+  };
 }
 
 /**
@@ -107,7 +113,7 @@ function resolveConfigText(raw) {
 async function run(cli = {}) {
   if (cli.help) {
     process.stdout.write(
-      "Usage: fleet-board-sync [--dry-run] [--auto-add] [--event-action opened] --owner OWNER --repo REPO --number N --config JSON_OR_PATH\n",
+      "Usage: fleet-board-sync [--dry-run] [--auto-add] [--event-action opened] [--removed-label NAME] --owner OWNER --repo REPO --number N --config JSON_OR_PATH\n",
     );
     return;
   }
@@ -151,6 +157,11 @@ async function run(cli = {}) {
     textOf(core.getInput("event-action")) ||
     (eventTarget && eventTarget.action) ||
     textOf(process.env.GITHUB_EVENT_ACTION);
+  const removedLabel =
+    textOf(cli["removed-label"]) ||
+    textOf(core.getInput("removed-label")) ||
+    (eventTarget && eventTarget.removedLabel) ||
+    "";
 
   const result = await syncFleetBoard({
     token,
@@ -163,6 +174,7 @@ async function run(cli = {}) {
     autoAdd,
     autoAddSkip: skipRaw ? parseSkipList(skipRaw) : "",
     eventAction,
+    removedLabel,
     log: (message) => core.info(message),
   });
   core.setOutput("dry-run", dryRun ? "true" : "false");
@@ -1118,6 +1130,7 @@ function currentValue(item, fieldName) {
  *   autoAdd?: boolean,
  *   autoAddSkip?: string[] | string,
  *   eventAction?: string,
+ *   removedLabel?: string,
  *   graphql?: (query: string, variables?: Record<string, unknown>) => Promise<any>,
  *   log?: (message: string) => void
  * }} input
@@ -1136,6 +1149,7 @@ async function syncFleetBoard(input) {
       ? config.autoAddSkip
       : parseSkipList(input.autoAddSkip);
   const eventAction = textOf(input.eventAction);
+  const removedLabel = textOf(input.removedLabel);
   const workstreamMap =
     input.workstreamMap == null || input.workstreamMap === ""
       ? config.workstreamMap
@@ -1216,16 +1230,30 @@ async function syncFleetBoard(input) {
   };
 
   const itemWillExist = Boolean(item) || wantsHuman || autoAddNow;
+  const newlyAdded = !item && itemWillExist;
+  const unlabeledEvent = eventAction.toLowerCase() === "unlabeled";
+  const removedTrigger =
+    unlabeledEvent && Boolean(removedLabel) && needsHuman([removedLabel], config.needsHumanLabels);
+  const removedOwner =
+    unlabeledEvent &&
+    Boolean(removedLabel) &&
+    ownerSlugs([removedLabel], config.ownerLabelPrefix, config.needsHumanLabels).length > 0;
   if (itemWillExist) {
     if (wantsHuman) {
       planSelect(needsHumanField, config.needsHumanYes, false);
-    } else if (item || autoAddNow) {
+    } else if (newlyAdded || (removedTrigger && !wantsHuman)) {
       planSelect(needsHumanField, config.needsHumanNo, false);
     }
 
     if (ownerName) {
       planSelect(ownerField, ownerName, true);
-    } else if (item && currentValue(item, config.ownerField) && currentValue(item, config.ownerField)?.optionId) {
+    } else if (
+      removedOwner &&
+      slugs.length === 0 &&
+      item &&
+      currentValue(item, config.ownerField) &&
+      currentValue(item, config.ownerField)?.optionId
+    ) {
       assertWritableField(ownerField.name, allowedFields);
       intents.push({
         kind: "clear",

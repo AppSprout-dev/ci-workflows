@@ -47,9 +47,13 @@ Pass JSON as the caller `config` input, or set the organization variable `FLEET_
 
 ## Label rules
 
-- Any configured trigger label: ensure the issue or pull request is on the project (`addProjectV2ItemById`, idempotent) and set the escalate field to Yes. When every trigger label is gone, set that field to No if the item is already on the project.
-- `owner:<bot>`: set **Owner** to the matching option. The label slug is mapped through `owner.slugDisplay` when present, otherwise title-cased, and matched case-insensitively. If no option matches, the action adds the option with `updateProjectV2Field` and keeps every existing option and id. When the last `owner:` label is removed, **Owner** is cleared. A trigger label is not also treated as an owner slug.
-- **Workstream** comes from the repository name through `workstreamMap` or the caller `workstream-map` input. Missing options are created. An unmapped repository leaves **Workstream** unchanged.
+Labels only assert. They do not erase a value that was set on the board.
+
+- Any configured trigger label: ensure the issue or pull request is on the project (`addProjectV2ItemById`, idempotent) and set the escalate field to Yes. Set that field to No only when (a) this event is `unlabeled`, the removed label is a trigger label, and no trigger label remains, or (b) this run newly adds the item. Any other event leaves the escalate field unchanged, including a Yes or No set on the board.
+- `owner:<bot>`: set **Owner** to the matching option when an `owner:` label is present. The label slug is mapped through `owner.slugDisplay` when present, otherwise title-cased, and matched case-insensitively. If no option matches, the action adds the option with `updateProjectV2Field` and keeps every existing option and id. Clear **Owner** only when this event is `unlabeled`, the removed label has the `owner:` prefix, and no `owner:` label remains. Any other event never clears Owner, including when the issue or pull request currently has no `owner:` label. A trigger label is not also treated as an owner slug.
+- **Workstream** comes from the repository name through `workstreamMap` or the caller `workstream-map` input. Missing options are created. Workstream is set only and never cleared. An unmapped repository leaves **Workstream** unchanged.
+
+The removed label is read from the event payload (`payload.label.name`). Dry runs can pass `--removed-label` or the `removed-label` input.
 
 Reads skip writes that would not change the current value.
 
@@ -161,7 +165,7 @@ Do not create secrets or variables from this change.
 1. Merge the workflow and action.
 2. After merge, create the organization secret `FLEET_PROJECT_TOKEN` and the organization variable `FLEET_BOARD_CONFIG`.
 3. Run a live dry run against one issue.
-4. Enable callers only when that dry run is accepted.
+4. The organization's human owner decides whether to enable a caller repo, and only when that dry run is accepted.
 5. Each repository owner turns on auto-add for that repository when built-in auto-add is unavailable.
 
 ## Dry run
@@ -170,7 +174,8 @@ Do not create secrets or variables from this change.
 FLEET_PROJECT_TOKEN=... FLEET_BOARD_CONFIG='{"organization":"OwnerA","projectNumber":1,"projectId":"PVT_xxx","needsHuman":{"fieldName":"Needs Human","labels":["hold","needs-human"]},"owner":{"fieldName":"Owner"},"workstream":{"fieldName":"Workstream"}}' node actions/fleet-board-sync/src/index.js --dry-run --owner OwnerA --repo repo-a --number 20
 ```
 
-`--dry-run` prints intended mutations and does not write.
+`--dry-run` prints intended mutations and does not write. Pass `--event-action unlabeled --removed-label hold` to simulate an unlabeled event.
+
 
 ## Known limitations
 

@@ -4,6 +4,7 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const {
   MISSING_TOKEN_MESSAGE,
@@ -15,6 +16,7 @@ const {
   createGraphqlClient,
   parseBoardConfig,
 } = require("../lib/fleet-board-sync");
+const { targetFromEvent } = require("../actions/fleet-board-sync/src/index");
 
 const ROOT = path.resolve(__dirname, "..");
 const PROJECT_ID = "PVT_xxx";
@@ -331,9 +333,7 @@ describe("fleet-board-sync", () => {
     );
     assertNoStatusMutation(world);
     assertNoCommentMutation(world);
-  });
 
-  it("surfaces GitHub's real NOT_FOUND error shape from the GraphQL client", async () => {
     const graphql = createGraphqlClient("test-token", async () => ({
       ok: true,
       status: 200,
@@ -368,7 +368,7 @@ describe("fleet-board-sync", () => {
       onProject: true,
       values: { "Needs Human": "Yes", Workstream: "StreamA" },
     });
-    await sync(noWorld);
+    await sync(noWorld, { eventAction: "unlabeled", removedLabel: "needs-human" });
     assert.equal(noWorld.values["Needs Human"], "No");
     assertNoStatusMutation(yesWorld);
     assertNoStatusMutation(noWorld);
@@ -404,7 +404,7 @@ describe("fleet-board-sync", () => {
       onProject: true,
       values: { Owner: "OwnerA", "Needs Human": "No", Workstream: "StreamA" },
     });
-    await sync(clearWorld);
+    await sync(clearWorld, { eventAction: "unlabeled", removedLabel: "owner:ownera" });
     assert.equal(clearWorld.values.Owner, undefined);
     assert.ok(clearWorld.mutations.some((entry) => entry.name === "clearProjectV2ItemFieldValue"));
     assertNoStatusMutation(setWorld);
@@ -561,7 +561,7 @@ describe("fleet-board-sync", () => {
     ];
     await sync(worlds[0]);
     await sync(worlds[1]);
-    await sync(worlds[2]);
+    await sync(worlds[2], { eventAction: "unlabeled", removedLabel: "hold" });
     await sync(worlds[3]);
     await sync(worlds[4]);
     await sync(worlds[5], { autoAdd: true, eventAction: "reopened" });
@@ -571,6 +571,108 @@ describe("fleet-board-sync", () => {
     }
     assert.equal(worlds[2].values.Status, "Todo");
     assert.equal(worlds[3].values.Status, "Todo");
+  });
+
+  it("leaves board-set Needs Human and Owner alone when labels do not assert", async () => {
+    const events = [
+      { eventAction: "opened" },
+      { eventAction: "edited" },
+      { eventAction: "synchronize" },
+      { eventAction: "labeled", labels: ["bug"] },
+    ];
+    for (const event of events) {
+      const world = createWorld({
+        labels: event.labels || [],
+        onProject: true,
+        values: { "Needs Human": "Yes", Owner: "Review", Workstream: "StreamA" },
+      });
+      const result = await sync(world, { eventAction: event.eventAction });
+      assert.equal(
+        result.intents.some(
+          (intent) =>
+            (intent.kind === "set" || intent.kind === "clear") &&
+            (intent.fieldName === "Needs Human" || intent.fieldName === "Owner"),
+        ),
+        false,
+      );
+      assert.equal(world.values["Needs Human"], "Yes");
+      assert.equal(world.values.Owner, "Review");
+      assertNoStatusMutation(world);
+    }
+  });
+
+  it("sets Needs Human No when an unlabeled event removes a trigger label", async () => {
+    const world = createWorld({
+      labels: [],
+      onProject: true,
+      values: { "Needs Human": "Yes", Workstream: "StreamA" },
+    });
+    const result = await sync(world, { eventAction: "unlabeled", removedLabel: "hold" });
+    assert.equal(world.values["Needs Human"], "No");
+    assert.ok(
+      result.intents.some(
+        (intent) => intent.kind === "set" && intent.fieldName === "Needs Human" && intent.optionName === "No",
+      ),
+    );
+    assertNoStatusMutation(world);
+  });
+
+  it("sets Owner to the remaining owner label when one owner label is removed", async () => {
+    const world = createWorld({
+      labels: ["owner:ownera"],
+      onProject: true,
+      values: { Owner: "Forge", Workstream: "StreamA", "Needs Human": "Yes" },
+    });
+    world.fields.owner.options.push(option("opt_forge", "Forge"));
+    await sync(world, { eventAction: "unlabeled", removedLabel: "owner:forge" });
+    assert.equal(world.values.Owner, "OwnerA");
+    assert.equal(world.values["Needs Human"], "Yes");
+    assertNoStatusMutation(world);
+  });
+
+  it("clears Owner when an unlabeled event removes the last owner label", async () => {
+    const world = createWorld({
+      labels: [],
+      onProject: true,
+      values: { Owner: "OwnerA", "Needs Human": "Yes", Workstream: "StreamA" },
+    });
+    await sync(world, { eventAction: "unlabeled", removedLabel: "owner:ownera" });
+    assert.equal(world.values.Owner, undefined);
+    assert.equal(world.values["Needs Human"], "Yes");
+    assert.ok(world.mutations.some((entry) => entry.name === "clearProjectV2ItemFieldValue"));
+    assertNoStatusMutation(world);
+  });
+
+  it("sets Needs Human No when this run newly auto-adds an item", async () => {
+    const world = createWorld({ labels: [], repo: "repo-b" });
+    await sync(world, { autoAdd: true, eventAction: "opened" });
+    assert.equal(world.mutations[0].name, "addProjectV2ItemById");
+    assert.equal(world.values["Needs Human"], "No");
+    assertNoStatusMutation(world);
+  });
+
+  it("reads the removed label from the event payload", () => {
+    const eventPath = path.join(os.tmpdir(), `fleet-board-unlabeled-event-${process.pid}.json`);
+    fs.writeFileSync(
+      eventPath,
+      JSON.stringify({
+        action: "unlabeled",
+        repository: { full_name: "OwnerA/repo-a", name: "repo-a", owner: { login: "OwnerA" } },
+        issue: { number: 20 },
+        label: { name: "hold" },
+      }),
+    );
+    try {
+      assert.deepEqual(targetFromEvent(eventPath), {
+        owner: "OwnerA",
+        repo: "repo-a",
+        number: 20,
+        action: "unlabeled",
+        removedLabel: "hold",
+      });
+    } finally {
+      fs.unlinkSync(eventPath);
+    }
   });
 
   it("does not hardcode a private runner in the reusable workflow", () => {

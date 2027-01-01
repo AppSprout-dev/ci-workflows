@@ -41,6 +41,10 @@ inputs:
     description: Event action such as opened, reopened, labeled, or unlabeled. Empty reads the current event.
     required: false
     default: ""
+  removed-label:
+    description: Label removed by an unlabeled event. Empty reads payload.label.name from the current event. Used so labels only assert board values.
+    required: false
+    default: ""
 outputs:
   dry-run:
     description: Whether this run skipped writes.

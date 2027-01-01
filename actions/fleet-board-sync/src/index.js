@@ -58,7 +58,7 @@ function parseArgs(argv) {
 
 /**
  * @param {string} eventPath
- * @returns {{ owner: string, repo: string, number: number, action: string } | null}
+ * @returns {{ owner: string, repo: string, number: number, action: string, removedLabel: string } | null}
  */
 function targetFromEvent(eventPath) {
   if (!eventPath || !fs.existsSync(eventPath)) {
@@ -76,7 +76,13 @@ function targetFromEvent(eventPath) {
   if (!owner || !repo || !number) {
     return null;
   }
-  return { owner, repo, number, action: textOf(payload.action) };
+  return {
+    owner,
+    repo,
+    number,
+    action: textOf(payload.action),
+    removedLabel: textOf(payload.label && payload.label.name),
+  };
 }
 
 /**
@@ -100,7 +106,7 @@ function resolveConfigText(raw) {
 async function run(cli = {}) {
   if (cli.help) {
     process.stdout.write(
-      "Usage: fleet-board-sync [--dry-run] [--auto-add] [--event-action opened] --owner OWNER --repo REPO --number N --config JSON_OR_PATH\n",
+      "Usage: fleet-board-sync [--dry-run] [--auto-add] [--event-action opened] [--removed-label NAME] --owner OWNER --repo REPO --number N --config JSON_OR_PATH\n",
     );
     return;
   }
@@ -144,6 +150,11 @@ async function run(cli = {}) {
     textOf(core.getInput("event-action")) ||
     (eventTarget && eventTarget.action) ||
     textOf(process.env.GITHUB_EVENT_ACTION);
+  const removedLabel =
+    textOf(cli["removed-label"]) ||
+    textOf(core.getInput("removed-label")) ||
+    (eventTarget && eventTarget.removedLabel) ||
+    "";
 
   const result = await syncFleetBoard({
     token,
@@ -156,6 +167,7 @@ async function run(cli = {}) {
     autoAdd,
     autoAddSkip: skipRaw ? parseSkipList(skipRaw) : "",
     eventAction,
+    removedLabel,
     log: (message) => core.info(message),
   });
   core.setOutput("dry-run", dryRun ? "true" : "false");
