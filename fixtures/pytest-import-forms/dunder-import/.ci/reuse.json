@@ -1,0 +1,14 @@
+{
+  "jobs": {
+    "test": {
+      "inputs": [
+        "pkg_a/__init__.py",
+        "pkg_b/__init__.py",
+        "tests/test_a.py",
+        "tests/test_b.py",
+        "tests/conftest.py",
+        "pyproject.toml"
+      ]
+    }
+  }
+}

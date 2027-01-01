@@ -460,6 +460,10 @@ function inspectRecord(dir, key) {
   if (!record) {
     return { record: null, tampered: true };
   }
+  const expected = String(process.env.GITHUB_REPOSITORY || "");
+  if (!expected || String(record.repository || "") !== expected) {
+    return { record: null, tampered: true };
+  }
   return { record, tampered: false };
 }
 
@@ -748,8 +752,9 @@ function writeRecord(dir, record) {
 /**
  * @param {string} dir
  * @param {string} key
+ * @param {NodeJS.ProcessEnv} [env]
  */
-function readRecord(dir, key) {
+function readRecord(dir, key, env) {
   const file = path.join(dir, `${key}.json`);
   if (!fs.existsSync(file)) {
     return null;
@@ -760,6 +765,11 @@ function readRecord(dir, key) {
       return null;
     }
     if (record.key !== key || record.result !== "success") {
+      return null;
+    }
+    const expected = String((env || process.env).GITHUB_REPOSITORY || "");
+    const stored = String(record.repository || "");
+    if (!expected || !stored || stored !== expected) {
       return null;
     }
     return record;

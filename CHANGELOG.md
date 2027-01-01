@@ -8,6 +8,8 @@ Cargo fail-closed reuse, crate-level affected-test selection, a persistent per-r
 - `result-reuse: enforce` on a cargo workspace runs the job unless the declared inputs include `Cargo.toml`, `Cargo.lock`, and any toolchain or `.cargo/config` files. The same fail-closed cases as v0.4.0 still apply: fork pull requests, missing inputs, missing repository identity, tampered records, and never-eligible jobs.
 - Self-hosted `runner-env` keeps cargo `target/` and registry plus uv/pip caches on the runner. Isolated jobs skip the GitHub cache restore and save. Concurrent jobs on one runner claim separate cargo target slots. The cache is bounded and cleaned when it exceeds `cache-max-gb`. Fork pull requests use a scratch cache and do not write the trusted runner cache.
 - `max-workers` caps `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, and `PYTEST_XDIST_AUTO_NUM_WORKERS`. The default is empty, so a caller that leaves it unset keeps today's thread defaults.
+- Pytest selection fails closed on import forms the static resolver cannot map with confidence: `from pkg import *`, `importlib.import_module`, `__import__`, `pytest_plugins` in a conftest or test, and pytest plugin entry points. `import a.b as c`, `from . import x`, and `from .. import x` stay mapped when the resolver can name the module.
+- Result reuse rejects a stored record whose `repository` field is missing or does not match the current repository, and the job runs.
 - Defaults stay `off` or empty, so a v0.4.0 caller that leaves the new inputs unset sees no behavior change.
 
 The maintainer tags `v0.4.1` and moves `v0` after review. This pull request does not create those tags.

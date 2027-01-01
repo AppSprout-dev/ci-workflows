@@ -29,7 +29,7 @@ On a busy self-hosted host, the heaviest caller is a Rust workspace whose main j
 
 The full suite runs when any of these are true: missing or stale map, map hash mismatch, map from another OS/rustc/cargo, missing base commit, empty change list, `Cargo.lock`, any `Cargo.toml`, `build.rs`, toolchain file, `.cargo/` config, CI files, new or unknown files, a deleted mapped file, a documentation path mixed with any other change, cargo metadata failure, empty selection, or a selector error.
 
-Result reuse skips a cargo job only when the declared inputs include the lockfile, workspace manifest, toolchain files, and every other file the job reads, and the SHA-256 key matches a passing record whose own hash still verifies. The key includes repository identity. A missing declaration, missing repository identity, tampered record, or fork pull request runs the job.
+Result reuse skips a cargo job only when the declared inputs include the lockfile, workspace manifest, toolchain files, and every other file the job reads, and the SHA-256 key matches a passing record whose own hash still verifies. The key includes repository identity. A missing declaration, missing repository identity, tampered record, or fork pull request runs the job. A stored record whose repository field is missing or does not match the current repository is rejected and the job runs.
 
 ## Example caller
 

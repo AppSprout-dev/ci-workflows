@@ -30,6 +30,15 @@ def resolve_from(package: str, module: str | None, level: int) -> str | None:
     return ".".join(base)
 
 
+def call_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        parent = call_name(node.value)
+        return f"{parent}.{node.attr}" if parent else node.attr
+    return ""
+
+
 def module_names(path: str) -> list[str]:
     with open(path, "r", encoding="utf-8") as handle:
         source = handle.read()
@@ -42,9 +51,15 @@ def module_names(path: str) -> list[str]:
                 if alias.name:
                     names.add(alias.name.split(".")[0])
                     names.add(alias.name)
+                    if alias.name == "importlib" or alias.name.startswith("importlib."):
+                        raise ValueError("dynamic import via importlib")
         elif isinstance(node, ast.ImportFrom):
+            if any(alias.name == "*" for alias in node.names):
+                raise ValueError("star import cannot be mapped")
             resolved = resolve_from(package, node.module, node.level or 0)
-            if node.level and not resolved:
+            if node.level and resolved is None:
+                raise ValueError("unresolvable relative import")
+            if node.level and not resolved and not node.module:
                 raise ValueError("unresolvable relative import")
             if resolved:
                 names.add(resolved.split(".")[0])
@@ -52,6 +67,24 @@ def module_names(path: str) -> list[str]:
                 for alias in node.names:
                     if alias.name and alias.name != "*":
                         names.add(f"{resolved}.{alias.name}")
+            if node.module == "importlib" or (node.module or "").startswith("importlib."):
+                raise ValueError("dynamic import via importlib")
+            if any(alias.name == "import_module" for alias in node.names):
+                raise ValueError("dynamic import via import_module")
+        elif isinstance(node, ast.Call):
+            callee = call_name(node.func)
+            if callee in {"__import__", "importlib.import_module", "import_module"} or callee.endswith(".__import__"):
+                raise ValueError(f"dynamic import via {callee}")
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "pytest_plugins":
+                    raise ValueError("pytest_plugins cannot be mapped")
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == "pytest_plugins":
+                raise ValueError("pytest_plugins cannot be mapped")
+        elif isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == "pytest_plugins":
+                raise ValueError("pytest_plugins cannot be mapped")
     return sorted(names)
 
 

@@ -61,9 +61,12 @@ describe("result reuse", () => {
         event: "push",
         ref: "refs/heads/main",
         created: "2026-12-31T00:00:00Z",
+        repository: "example/app",
       },
       { junitPath: junit },
     );
+    const previousRepo = process.env.GITHUB_REPOSITORY;
+    process.env.GITHUB_REPOSITORY = "example/app";
     const inspected = inspectRecord(records, key.key);
     const decision = reuseDecision({
       eligible: true,
@@ -76,6 +79,11 @@ describe("result reuse", () => {
     assert.equal(decision.reused_from_run, "77");
     const restored = path.join(dir, "restored.xml");
     assert.equal(restoreSuccess(records, key.key, { junitPath: restored }).ok, true);
+    if (previousRepo === undefined) {
+      delete process.env.GITHUB_REPOSITORY;
+    } else {
+      process.env.GITHUB_REPOSITORY = previousRepo;
+    }
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(records, { recursive: true, force: true });
   });
@@ -104,9 +112,12 @@ describe("result reuse", () => {
         event: "push",
         ref: "refs/heads/main",
         created: "2026-12-31T00:00:00Z",
+        repository: "example/app",
       },
       {},
     );
+    const previousRepo = process.env.GITHUB_REPOSITORY;
+    process.env.GITHUB_REPOSITORY = "example/app";
     const file = path.join(records, `${key.key}.json`);
     const tampered = JSON.parse(fs.readFileSync(file, "utf8"));
     tampered.run_id = "88";
@@ -121,6 +132,108 @@ describe("result reuse", () => {
       tampered: inspected.tampered,
     });
     assert.equal(decision.skip, false);
+    if (previousRepo === undefined) {
+      delete process.env.GITHUB_REPOSITORY;
+    } else {
+      process.env.GITHUB_REPOSITORY = previousRepo;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(records, { recursive: true, force: true });
+  });
+
+  it("rejects a stored record whose repository field does not match", () => {
+    const dir = repo();
+    const records = fs.mkdtempSync(path.join(os.tmpdir(), "reuse-repo-"));
+    const key = computeReuseKey({
+      jobId: "test",
+      command: "pytest",
+      inputs: ["app.py"],
+      workdir: dir,
+      reuseConfigPath: ".ci/reuse.json",
+      workflowPath: ".github/workflows/fast-gate.yml",
+      ciWorkflowsSha: "abc",
+      repository: "example/app",
+    });
+    saveSuccess(
+      records,
+      {
+        key: key.key,
+        result: "success",
+        run_id: "77",
+        run_attempt: 1,
+        commit: "abc",
+        event: "push",
+        ref: "refs/heads/main",
+        created: "2026-12-31T00:00:00Z",
+        repository: "example/other",
+      },
+      {},
+    );
+    const previousRepo = process.env.GITHUB_REPOSITORY;
+    process.env.GITHUB_REPOSITORY = "example/app";
+    const inspected = inspectRecord(records, key.key);
+    assert.equal(inspected.record, null);
+    const decision = reuseDecision({
+      eligible: true,
+      reason: "eligible",
+      record: inspected.record,
+      fork: false,
+      tampered: inspected.tampered,
+    });
+    assert.equal(decision.skip, false);
+    if (previousRepo === undefined) {
+      delete process.env.GITHUB_REPOSITORY;
+    } else {
+      process.env.GITHUB_REPOSITORY = previousRepo;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(records, { recursive: true, force: true });
+  });
+
+  it("rejects a stored record whose repository field is missing", () => {
+    const dir = repo();
+    const records = fs.mkdtempSync(path.join(os.tmpdir(), "reuse-repo-missing-"));
+    const key = computeReuseKey({
+      jobId: "test",
+      command: "pytest",
+      inputs: ["app.py"],
+      workdir: dir,
+      reuseConfigPath: ".ci/reuse.json",
+      workflowPath: ".github/workflows/fast-gate.yml",
+      ciWorkflowsSha: "abc",
+      repository: "example/app",
+    });
+    saveSuccess(
+      records,
+      {
+        key: key.key,
+        result: "success",
+        run_id: "77",
+        run_attempt: 1,
+        commit: "abc",
+        event: "push",
+        ref: "refs/heads/main",
+        created: "2026-12-31T00:00:00Z",
+      },
+      {},
+    );
+    const previousRepo = process.env.GITHUB_REPOSITORY;
+    process.env.GITHUB_REPOSITORY = "example/app";
+    const inspected = inspectRecord(records, key.key);
+    assert.equal(inspected.record, null);
+    const decision = reuseDecision({
+      eligible: true,
+      reason: "eligible",
+      record: inspected.record,
+      fork: false,
+      tampered: inspected.tampered,
+    });
+    assert.equal(decision.skip, false);
+    if (previousRepo === undefined) {
+      delete process.env.GITHUB_REPOSITORY;
+    } else {
+      process.env.GITHUB_REPOSITORY = previousRepo;
+    }
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(records, { recursive: true, force: true });
   });

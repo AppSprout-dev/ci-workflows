@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "language": "pytest",
+  "source_roots": ["pkg_a", "pkg_b"],
+  "test_roots": ["tests"],
+  "map_path": ".ci/test-select-map.json"
+}

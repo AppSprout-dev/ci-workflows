@@ -896,8 +896,9 @@ function writeRecord(dir, record) {
 /**
  * @param {string} dir
  * @param {string} key
+ * @param {NodeJS.ProcessEnv} [env]
  */
-function readRecord(dir, key) {
+function readRecord(dir, key, env) {
   const file = path.join(dir, `${key}.json`);
   if (!fs.existsSync(file)) {
     return null;
@@ -908,6 +909,11 @@ function readRecord(dir, key) {
       return null;
     }
     if (record.key !== key || record.result !== "success") {
+      return null;
+    }
+    const expected = String((env || process.env).GITHUB_REPOSITORY || "");
+    const stored = String(record.repository || "");
+    if (!expected || !stored || stored !== expected) {
       return null;
     }
     return record;
@@ -1417,6 +1423,25 @@ function listConftestFiles(workdir) {
 }
 
 /**
+ * @param {string} workdir
+ * @returns {boolean}
+ */
+function hasPytestPluginEntryPoints(workdir) {
+  const files = ["pyproject.toml", "setup.cfg", "setup.py", "pytest.ini"];
+  for (const rel of files) {
+    const full = path.join(workdir, rel);
+    if (!fs.existsSync(full)) {
+      continue;
+    }
+    const text = fs.readFileSync(full, "utf8");
+    if (/pytest11/.test(text) || /\[project\.entry-points\.pytest11\]/.test(text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * @param {string} start
  * @param {Record<string, Set<string>>} importedBy
  * @param {Set<string>} conftests
@@ -1518,6 +1543,10 @@ function selectTests(input) {
       baseSha: input.baseSha,
       changedFiles,
     });
+  }
+
+  if (hasPytestPluginEntryPoints(input.workdir)) {
+    return full("pytest plugin entry points cannot be mapped");
   }
 
   const verified = verifyMap(input.map);
