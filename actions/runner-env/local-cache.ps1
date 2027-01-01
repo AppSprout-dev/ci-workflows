@@ -1,12 +1,84 @@
 # Persistent per-runner local cache helpers for Windows.
 # Compatible with Windows PowerShell 5.1 and PowerShell 7.
 
+function Get-CacheFileId {
+    param([string]$Path)
+    if (Test-Path -LiteralPath '/proc') {
+        $statOut = & stat -c '%d:%i' -- $Path 2>$null
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($statOut)) {
+            return [string]$statOut.Trim()
+        }
+        return $Path
+    }
+    if (-not ('CiCacheFileId' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class CiCacheFileId {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BY_HANDLE_FILE_INFORMATION {
+        public uint FileAttributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr CreateFile(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetFileInformationByHandle(IntPtr hFile, out BY_HANDLE_FILE_INFORMATION lpFileInformation);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr hObject);
+    public static string ReadId(string path) {
+        IntPtr handle = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (handle == new IntPtr(-1)) { return path; }
+        try {
+            BY_HANDLE_FILE_INFORMATION info;
+            if (!GetFileInformationByHandle(handle, out info)) { return path; }
+            return info.VolumeSerialNumber.ToString() + ":" + info.FileIndexHigh.ToString() + ":" + info.FileIndexLow.ToString();
+        } finally {
+            CloseHandle(handle);
+        }
+    }
+}
+'@
+    }
+    try {
+        return [CiCacheFileId]::ReadId($Path)
+    } catch {
+        return $Path
+    }
+}
+
+function Get-CacheFileRecords {
+    param([string]$Root)
+    $records = New-Object System.Collections.Generic.List[object]
+    if (-not (Test-Path -LiteralPath $Root)) { return $records }
+    Get-ChildItem -LiteralPath $Root -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        $records.Add([pscustomobject]@{
+            Path = $_.FullName
+            Length = [int64]$_.Length
+            Mtime = $_.LastWriteTimeUtc
+            Id = Get-CacheFileId -Path $_.FullName
+        }) | Out-Null
+    }
+    return $records
+}
+
 function Get-CacheBytes {
     param([string]$Root)
     if (-not (Test-Path -LiteralPath $Root)) { return [int64]0 }
     $sum = [int64]0
-    Get-ChildItem -LiteralPath $Root -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
-        $sum += $_.Length
+    $seen = @{}
+    foreach ($record in (Get-CacheFileRecords -Root $Root)) {
+        if ($seen.ContainsKey($record.Id)) { continue }
+        $seen[$record.Id] = $true
+        $sum += $record.Length
     }
     return $sum
 }
@@ -21,19 +93,61 @@ function Test-IsSharingViolation {
     return $false
 }
 
+function Get-SetupLockTimeoutSec {
+    $raw = $env:CI_SETUP_LOCK_TIMEOUT_SEC
+    $parsed = 0
+    if (-not [string]::IsNullOrWhiteSpace($raw) -and [int]::TryParse($raw, [ref]$parsed) -and $parsed -ge 1) {
+        return $parsed
+    }
+    return 7200
+}
+
+function Get-SetupLockLogSec {
+    $raw = $env:CI_SETUP_LOCK_LOG_SEC
+    $parsed = 0
+    if (-not [string]::IsNullOrWhiteSpace($raw) -and [int]::TryParse($raw, [ref]$parsed) -and $parsed -ge 1) {
+        return $parsed
+    }
+    return 15
+}
+
 function Enter-CacheLock {
     param([string]$CacheRoot)
     if (-not (Test-Path -LiteralPath $CacheRoot)) {
         New-Item -ItemType Directory -Path $CacheRoot | Out-Null
     }
     $lockPath = Join-Path $CacheRoot '.setup.lock'
+    $timeout = Get-SetupLockTimeoutSec
+    $logEvery = Get-SetupLockLogSec
+    $started = Get-Date
+    $lastLog = $started
+    $loggedWait = $false
     while ($true) {
         try {
             return [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
         } catch {
             if (-not (Test-IsSharingViolation $_)) { throw }
+            $elapsed = [int]((Get-Date) - $started).TotalSeconds
+            if ($elapsed -ge $timeout) {
+                throw ("runner-env: timed out after {0}s waiting for setup lock" -f $timeout)
+            }
+            if (-not $loggedWait) {
+                [Console]::Out.WriteLine('runner-env: waiting for setup lock')
+                $loggedWait = $true
+                $lastLog = Get-Date
+            } elseif (((Get-Date) - $lastLog).TotalSeconds -ge $logEvery) {
+                [Console]::Out.WriteLine(("runner-env: still waiting for setup lock ({0}s)" -f $elapsed))
+                $lastLog = Get-Date
+            }
             Start-Sleep -Milliseconds 200
         }
+    }
+}
+
+function Stop-CacheCleanupChildren {
+    Get-Job -ErrorAction SilentlyContinue | ForEach-Object {
+        Stop-Job -Job $_ -ErrorAction SilentlyContinue
+        Remove-Job -Job $_ -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -392,15 +506,34 @@ function Maintain-LocalCache {
     }
     $size = Get-CacheBytes $CacheRoot
     if ($size -gt $maxBytes) {
+        $remaining = [int64]$size
+        $inodeLeft = @{}
+        $inodeBytes = @{}
+        foreach ($record in (Get-CacheFileRecords -Root $CacheRoot)) {
+            if ($inodeLeft.ContainsKey($record.Id)) {
+                $inodeLeft[$record.Id] = [int]$inodeLeft[$record.Id] + 1
+            } else {
+                $inodeLeft[$record.Id] = 1
+                $inodeBytes[$record.Id] = [int64]$record.Length
+            }
+        }
+        $candidates = New-Object System.Collections.Generic.List[object]
         foreach ($rel in @('uv-cache', 'pip', 'cargo\registry\src')) {
             $dir = Join-Path $CacheRoot $rel
             if (-not (Test-Path -LiteralPath $dir)) { continue }
-            Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue |
-                Sort-Object LastWriteTimeUtc |
-                ForEach-Object {
-                    if ((Get-CacheBytes $CacheRoot) -le $maxBytes) { return }
-                    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            foreach ($record in (Get-CacheFileRecords -Root $dir)) {
+                $candidates.Add($record) | Out-Null
+            }
+        }
+        $candidates | Sort-Object Mtime | ForEach-Object {
+            if ($remaining -le $maxBytes) { return }
+            Remove-Item -LiteralPath $_.Path -Force -ErrorAction SilentlyContinue
+            if ($inodeLeft.ContainsKey($_.Id) -and [int]$inodeLeft[$_.Id] -gt 0) {
+                $inodeLeft[$_.Id] = [int]$inodeLeft[$_.Id] - 1
+                if ([int]$inodeLeft[$_.Id] -le 0) {
+                    $remaining -= [int64]$inodeBytes[$_.Id]
                 }
+            }
         }
     }
     $size = Get-CacheBytes $CacheRoot

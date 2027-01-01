@@ -32,8 +32,9 @@ function waitForFile(file, timeoutMs) {
 /**
  * @param {string} cacheRoot
  * @param {string} readyFile
+ * @param {number} [holdSeconds]
  */
-function holdCacheLock(cacheRoot, readyFile) {
+function holdCacheLock(cacheRoot, readyFile, holdSeconds = 2) {
   fs.mkdirSync(cacheRoot, { recursive: true });
   const lockPath = path.join(cacheRoot, ".setup.lock").replace(/'/g, "''");
   const ready = readyFile.replace(/'/g, "''");
@@ -46,7 +47,7 @@ function holdCacheLock(cacheRoot, readyFile) {
       $ErrorActionPreference = 'Stop'
       $lock = [System.IO.File]::Open('${lockPath}', 'OpenOrCreate', 'ReadWrite', 'None')
       Set-Content -LiteralPath '${ready}' -Value 'ready'
-      Start-Sleep -Seconds 2
+      Start-Sleep -Seconds ${holdSeconds}
       $lock.Dispose()
       `,
     ],
@@ -719,6 +720,191 @@ describe("persistent local cache", () => {
     hold.kill();
     assert.equal(release.status, 0, release.stderr || release.stdout);
     assert.equal(fs.existsSync(path.join(cacheRoot, "target-claims", "slot-1")), false);
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("trims a large hardlinked cache to budget in bounded time", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-trim-"));
+    const cacheRoot = path.join(work, "cache");
+    const uvCache = path.join(cacheRoot, "uv-cache");
+    fs.mkdirSync(uvCache, { recursive: true });
+    const fileCount = 2500;
+    const fileBytes = 4096;
+    const payload = Buffer.alloc(fileBytes, 7);
+    for (let i = 0; i < fileCount; i += 1) {
+      const original = path.join(uvCache, `pkg-${String(i).padStart(4, "0")}`);
+      const linked = path.join(uvCache, `link-${String(i).padStart(4, "0")}`);
+      fs.writeFileSync(original, payload);
+      fs.linkSync(original, linked);
+      const mtime = new Date(Date.UTC(2026, 0, 1, 0, 0, i));
+      fs.utimesSync(original, mtime, mtime);
+      fs.utimesSync(linked, mtime, mtime);
+    }
+    const before = spawnSync("du", ["-sb", uvCache], { encoding: "utf8" });
+    assert.equal(before.status, 0, before.stderr || before.stdout);
+    const beforeBytes = Number(String(before.stdout).trim().split(/\s+/)[0]);
+    const budget = Math.floor(beforeBytes / 2);
+    const started = Date.now();
+    const trim = spawnSync(
+      "bash",
+      [
+        "-c",
+        '. "$1"; trim_dir_to_budget "$2" "$3"',
+        "trim",
+        path.join(ROOT, "actions/runner-env/local-cache.sh"),
+        uvCache,
+        String(budget),
+      ],
+      { encoding: "utf8", timeout: 20000 },
+    );
+    const elapsed = Date.now() - started;
+    assert.equal(trim.status, 0, trim.stderr || trim.stdout);
+    assert.ok(elapsed < 15000, `hardlinked trim took ${elapsed}ms`);
+    const after = spawnSync("du", ["-sb", uvCache], { encoding: "utf8" });
+    assert.equal(after.status, 0, after.stderr || after.stdout);
+    const afterBytes = Number(String(after.stdout).trim().split(/\s+/)[0]);
+    assert.ok(afterBytes <= budget, `trimmed size ${afterBytes} exceeded budget ${budget}`);
+    assert.equal(fs.existsSync(path.join(uvCache, "pkg-0000")), false);
+    assert.equal(fs.existsSync(path.join(uvCache, "link-0000")), false);
+    assert.equal(fs.existsSync(path.join(uvCache, `pkg-${String(fileCount - 1).padStart(4, "0")}`)), true);
+
+    const pwshRoot = path.join(work, "pwsh-cache");
+    const pwshUv = path.join(pwshRoot, "uv-cache");
+    fs.mkdirSync(pwshUv, { recursive: true });
+    for (let i = 0; i < 400; i += 1) {
+      const original = path.join(pwshUv, `pkg-${String(i).padStart(4, "0")}`);
+      const linked = path.join(pwshUv, `link-${String(i).padStart(4, "0")}`);
+      fs.writeFileSync(original, payload);
+      fs.linkSync(original, linked);
+      const mtime = new Date(Date.UTC(2026, 0, 1, 0, 0, i));
+      fs.utimesSync(original, mtime, mtime);
+      fs.utimesSync(linked, mtime, mtime);
+    }
+    const pwshStarted = Date.now();
+    const pwshTrim = spawnSync(
+      "pwsh",
+      [
+        "-NoProfile",
+        "-Command",
+        `. '${path.join(ROOT, "actions/runner-env/local-cache.ps1").replace(/'/g, "''")}'; Maintain-LocalCache -CacheRoot '${pwshRoot.replace(/'/g, "''")}' -MaxGb 0`,
+      ],
+      { encoding: "utf8", timeout: 20000 },
+    );
+    const pwshElapsed = Date.now() - pwshStarted;
+    assert.equal(pwshTrim.status, 0, pwshTrim.stderr || pwshTrim.stdout);
+    assert.ok(pwshElapsed < 15000, `PowerShell hardlinked trim took ${pwshElapsed}ms`);
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("logs while waiting for the setup lock and fails when the wait times out", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-lock-wait-"));
+    const cache = path.join(work, "cache");
+    const cacheRoot = path.join(cache, "lock-wait-runner");
+    fs.mkdirSync(cacheRoot, { recursive: true });
+    const ready = path.join(work, "lock.ready");
+    const lockPath = path.join(cacheRoot, ".setup.lock");
+    const hold = spawn(
+      "bash",
+      ["-c", `exec 9>"${lockPath}"; flock -x 9; printf ready > "${ready}"; sleep 20`],
+      { stdio: "ignore" },
+    );
+    waitForFile(ready, 5000);
+    const envFile = path.join(work, "github.env");
+    const outFile = path.join(work, "github.output");
+    fs.writeFileSync(envFile, "");
+    fs.writeFileSync(outFile, "");
+    fs.writeFileSync(path.join(work, "github.path"), "");
+    const setupEnv = {
+      ...process.env,
+      RUNNER_NAME: "lock-wait-runner",
+      RUNNER_ENVIRONMENT: "self-hosted",
+      GITHUB_ENV: envFile,
+      GITHUB_PATH: path.join(work, "github.path"),
+      GITHUB_OUTPUT: outFile,
+      INPUT_RUST: "false",
+      INPUT_PYTHON_UV: "false",
+      INPUT_NODE: "false",
+      INPUT_DOTNET: "false",
+      INPUT_FORCE_ISOLATION: "true",
+      INPUT_CACHE_ROOT: cache,
+      INPUT_CACHE_MAX_GB: "30",
+      CI_SETUP_LOCK_LOG_SEC: "1",
+      CI_SETUP_LOCK_TIMEOUT_SEC: "3",
+    };
+    const timedOut = spawnSync("bash", [path.join(ROOT, "actions/runner-env/setup.sh")], {
+      encoding: "utf8",
+      timeout: 15000,
+      env: setupEnv,
+    });
+    assert.notEqual(timedOut.status, 0);
+    assert.match(`${timedOut.stdout}\n${timedOut.stderr}`, /waiting for setup lock/);
+    assert.match(`${timedOut.stdout}\n${timedOut.stderr}`, /timed out after 3s waiting for setup lock/);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-claims", "slot-0")), false);
+
+    hold.kill();
+    const readyAgain = path.join(work, "lock2.ready");
+    const holdAgain = spawn(
+      "bash",
+      ["-c", `exec 9>"${lockPath}"; flock -x 9; printf ready > "${readyAgain}"; sleep 4`],
+      { stdio: "ignore" },
+    );
+    waitForFile(readyAgain, 5000);
+    fs.writeFileSync(path.join(work, "github2.output"), "");
+    fs.writeFileSync(path.join(work, "github2.env"), "");
+    fs.writeFileSync(path.join(work, "github2.path"), "");
+    const waited = spawnSync("bash", [path.join(ROOT, "actions/runner-env/setup.sh")], {
+      encoding: "utf8",
+      timeout: 20000,
+      env: {
+        ...setupEnv,
+        CI_SETUP_LOCK_TIMEOUT_SEC: "20",
+        GITHUB_OUTPUT: path.join(work, "github2.output"),
+        GITHUB_ENV: path.join(work, "github2.env"),
+        GITHUB_PATH: path.join(work, "github2.path"),
+      },
+    });
+    holdAgain.kill();
+    assert.equal(waited.status, 0, waited.stderr || waited.stdout);
+    assert.match(`${waited.stdout}\n${waited.stderr}`, /waiting for setup lock/);
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("logs while waiting for a held Windows cache lock", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-win-lock-log-"));
+    const cacheRoot = path.join(work, "windows-lock-log-runner");
+    const ready = path.join(work, "lock.ready");
+    const hold = holdCacheLock(cacheRoot, ready, 12);
+    waitForFile(ready, 5000);
+    const envFile = path.join(work, "github.env");
+    const outFile = path.join(work, "github.output");
+    fs.writeFileSync(envFile, "");
+    fs.writeFileSync(outFile, "");
+    fs.writeFileSync(path.join(work, "github.path"), "");
+    const setup = spawnSync("pwsh", ["-NoProfile", "-File", path.join(ROOT, "actions/runner-env/setup.ps1")], {
+      encoding: "utf8",
+      timeout: 30000,
+      env: {
+        ...process.env,
+        RUNNER_NAME: "windows-lock-log-runner",
+        RUNNER_ENVIRONMENT: "self-hosted",
+        GITHUB_ENV: envFile,
+        GITHUB_PATH: path.join(work, "github.path"),
+        GITHUB_OUTPUT: outFile,
+        INPUT_RUST: "false",
+        INPUT_PYTHON_UV: "false",
+        INPUT_NODE: "false",
+        INPUT_DOTNET: "false",
+        INPUT_FORCE_ISOLATION: "true",
+        INPUT_CACHE_ROOT: work,
+        INPUT_CACHE_MAX_GB: "30",
+        USERPROFILE: work,
+        CI_SETUP_LOCK_LOG_SEC: "1",
+        CI_SETUP_LOCK_TIMEOUT_SEC: "20",
+      },
+    });
+    hold.kill();
+    assert.equal(setup.status, 0, setup.stderr || setup.stdout);
+    assert.match(`${setup.stdout}\n${setup.stderr}`, /waiting for setup lock/);
     fs.rmSync(work, { recursive: true, force: true });
   });
 });

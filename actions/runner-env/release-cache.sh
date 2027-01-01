@@ -28,7 +28,8 @@ if [ "${slot}" = "fork" ] || [[ "${cache_root}" == *"/untrusted/"* ]]; then
   exit 0
 fi
 
-trap release_claim_on_exit EXIT
+trap 'kill_cleanup_children; release_setup_lock_fds; release_claim_on_exit' EXIT
+trap 'kill_cleanup_children; release_setup_lock_fds; release_claim_on_exit; exit 1' INT TERM
 lock_cache_root "${cache_root}"
 release_target_slot "${cache_root}" "${slot}"
 released=1

@@ -42,5 +42,6 @@ try {
     }
     throw
 } finally {
+    Stop-CacheCleanupChildren
     if ($null -ne $lock) { $lock.Dispose() }
 }

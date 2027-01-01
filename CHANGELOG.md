@@ -1,11 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.4.4
 
+Keep cache trim inside the size budget without holding the setup lock for tens of minutes, and fail closed if that lock cannot be taken.
+
+- `actions/runner-env` trims an over-budget cache with one metadata pass, oldest-first deletion, and remaining size tracked in memory. Hardlinks count once, the way `du` counts them. A final size check replaces the per-file `du` scan that made a large uv cache trim take tens of minutes while `.setup.lock` was held.
+- Setup and release log while they wait for `.setup.lock`. A lock timeout fails the job and does not continue without the lock.
+- Cancel or exit during cache cleanup kills the cleanup children so they release `.setup.lock`. Budgets, the exclusive lock, claimed-slot protection, and fork isolation are unchanged.
+- The same trim, lock-wait, and cancel behavior is in the PowerShell path.
 - Add reusable workflow `fleet-board-sync.yml` and `actions/fleet-board-sync` so bots manage labels while an organization project stays in sync. Config comes from the caller `config` input or `vars.FLEET_BOARD_CONFIG`: project id, field ids, option maps, skip list, and workstream map. Defaults are empty. Missing config fails closed.
 - The escalate field name and trigger labels are configurable. A trigger label adds the item and sets that field to Yes; clearing every trigger label sets No. `owner:<bot>` sets Owner, creating a missing option when needed, and clears Owner when no `owner:` label remains. Workstream comes from the configured repository mapping. Field and option ids are resolved by name at runtime. The action never writes Status, never archives items, and never posts comments.
 - The content query uses `repository.issueOrPullRequest(number:)`. `--dry-run` prints intended mutations without writing. `auto-add` defaults to `false`. When true, `opened` and `reopened` add the item unless the repository is on the configured skip list.
 - Callers pass the organization secret `FLEET_PROJECT_TOKEN`. A missing token fails once with a clear error. The reusable workflow takes a `runs-on` input and uses the same visibility default as `planted-failures.yml`.
+
+The maintainer tags `v0.4.4` and moves `v0` after review. This change does not create those tags.
 
 ## 0.4.3
 
