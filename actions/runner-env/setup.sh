@@ -51,10 +51,13 @@ apply_worker_cap() {
 }
 
 is_fork_pr() {
+  if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
+    return 1
+  fi
   if [ "${CI_FORK_PR:-}" = "true" ]; then
     return 0
   fi
-  if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [ -n "${GITHUB_HEAD_REF_REPO:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ "${GITHUB_HEAD_REF_REPO}" != "${GITHUB_REPOSITORY}" ]; then
+  if [ -n "${GITHUB_HEAD_REF_REPO:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ "${GITHUB_HEAD_REF_REPO}" != "${GITHUB_REPOSITORY}" ]; then
     return 0
   fi
   return 1
@@ -293,9 +296,16 @@ mkdir -p \
   "${NODE_HOME}" \
   "${DOTNET_HOME}"
 
-append_env CI_CACHE_ROOT "${base_cache_root}"
+exported_cache_root="${cache_root}"
+exported_cache_base="${base_cache_root}"
+if [ -n "${fork_scratch}" ]; then
+  exported_cache_root="${fork_scratch}"
+  exported_cache_base="${fork_scratch}"
+  cache_slot="fork"
+fi
+append_env CI_CACHE_ROOT "${exported_cache_base}"
 append_env CI_RUNNER_KEY "${runner_key}"
-append_env CI_RUNNER_CACHE_ROOT "${cache_root}"
+append_env CI_RUNNER_CACHE_ROOT "${exported_cache_root}"
 append_env CI_CACHE_SLOT "${cache_slot}"
 append_env CI_CACHE_MAX_GB "${cache_max_gb}"
 append_env CI_LOCAL_CACHE "true"
@@ -597,7 +607,7 @@ fi
 
 {
   printf 'runner_key=%s\n' "${runner_key}"
-  printf 'cache_root=%s\n' "${cache_root}"
+  printf 'cache_root=%s\n' "${exported_cache_root}"
   printf 'rust=%s\n' "${want_rust}"
   printf 'python_uv=%s\n' "${want_python}"
   printf 'node=%s\n' "${want_node}"
@@ -607,7 +617,7 @@ fi
 write_output isolated "true"
 write_output warm "${warm}"
 write_output runner_key "${runner_key}"
-write_output cache_root "${cache_root}"
+write_output cache_root "${exported_cache_root}"
 write_output local_cache "true"
 write_output github_cache "false"
 write_output cache_slot "${cache_slot}"
@@ -618,5 +628,5 @@ write_output dotnet_ready "${dotnet_ready}"
 write_output installs_skipped "${installs_skipped}"
 
 printf 'runner-env runner_key=%s cache_root=%s isolated=true warm=%s installs_skipped=%s rust_ready=%s python_ready=%s node_ready=%s dotnet_ready=%s\n' \
-  "${runner_key}" "${cache_root}" "${warm}" "${installs_skipped}" \
+  "${runner_key}" "${exported_cache_root}" "${warm}" "${installs_skipped}" \
   "${rust_ready}" "${python_ready}" "${node_ready}" "${dotnet_ready}"

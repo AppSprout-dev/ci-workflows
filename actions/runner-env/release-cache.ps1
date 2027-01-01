@@ -20,6 +20,20 @@ if ([string]::IsNullOrWhiteSpace($cacheRoot)) {
     exit 0
 }
 
-Release-TargetSlot -CacheRoot $cacheRoot -Slot $slot
-Maintain-LocalCache -CacheRoot $cacheRoot -MaxGb $maxGb
-Write-Output ("release-cache: released slot={0} cache_root={1}" -f $(if ($slot) { $slot } else { 'none' }), $cacheRoot)
+$normalized = $cacheRoot.Replace('\', '/')
+if ($slot -eq 'fork' -or $normalized -like '*/untrusted/*') {
+    if (Test-Path -LiteralPath $cacheRoot) {
+        Remove-Item -LiteralPath $cacheRoot -Recurse -Force
+    }
+    Write-Output ("release-cache: removed fork scratch {0}" -f $cacheRoot)
+    exit 0
+}
+
+$lock = Enter-CacheLock -CacheRoot $cacheRoot
+try {
+    Release-TargetSlot -CacheRoot $cacheRoot -Slot $slot
+    Maintain-LocalCache -CacheRoot $cacheRoot -MaxGb $maxGb
+    Write-Output ("release-cache: released slot={0} cache_root={1}" -f $(if ($slot) { $slot } else { 'none' }), $cacheRoot)
+} finally {
+    if ($null -ne $lock) { $lock.Dispose() }
+}

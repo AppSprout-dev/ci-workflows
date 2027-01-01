@@ -525,7 +525,7 @@ jobs:
           junit-path: ${{ runner.temp }}/junit.xml
           work-count-path: ${{ runner.temp }}/work-count-test.json
         env:
-          CI_FORK_PR: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
+          CI_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
       - name: Clear stale test reports
         if: inputs.zero-work-guard != 'off' && steps.reuse.outputs.skip != 'true'
         uses: ./.ci-workflows/actions/work-count
@@ -584,7 +584,7 @@ jobs:
           junit-path: ${{ runner.temp }}/junit.xml
           work-count-path: ${{ runner.temp }}/work-count-test.json
         env:
-          CI_FORK_PR: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
+          CI_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
       - name: Refresh the selection map after a full suite
         if: success() && inputs.test-select != 'off' && steps.test_select.outputs.mode == 'full' && github.event_name != 'pull_request'
         uses: ./.ci-workflows/actions/test-select

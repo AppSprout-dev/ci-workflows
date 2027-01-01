@@ -275,6 +275,53 @@ describe("result reuse", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it("auto-includes cargo rustflags, target, tool versions, and member manifests in the reuse key", () => {
+    const fixture = path.resolve(__dirname, "..", "fixtures", "cargo-workspace");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reuse-cargo-"));
+    fs.cpSync(fixture, dir, { recursive: true });
+    git(dir, ["init", "-q", "-b", "main"]);
+    git(dir, ["config", "user.email", "ci@example.com"]);
+    git(dir, ["config", "user.name", "ci"]);
+    fs.mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".github/workflows/fast-gate.yml"), "name: fast-gate\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "base"]);
+    const baseInput = {
+      jobId: "test",
+      command: "cargo test --workspace",
+      inputs: ["Cargo.toml", "Cargo.lock"],
+      workdir: dir,
+      reuseConfigPath: ".ci/reuse.json",
+      workflowPath: ".github/workflows/fast-gate.yml",
+      ciWorkflowsSha: "abc",
+      repository: "example/app",
+    };
+    const first = computeReuseKey({
+      ...baseInput,
+      env: { ...process.env, RUSTFLAGS: "", CARGO_ENCODED_RUSTFLAGS: "", CARGO_BUILD_TARGET: "" },
+    });
+    assert.equal(Boolean(first.payload.toolchains.cargo), true);
+    assert.equal(Boolean(first.payload.toolchains.rustc), true);
+    assert.equal(Object.prototype.hasOwnProperty.call(first.payload.inputs, "crates/alpha/Cargo.toml"), true);
+    assert.equal(Object.prototype.hasOwnProperty.call(first.payload.env, "RUSTFLAGS"), true);
+    assert.equal(Object.prototype.hasOwnProperty.call(first.payload.env, "CARGO_ENCODED_RUSTFLAGS"), true);
+    assert.equal(Object.prototype.hasOwnProperty.call(first.payload.env, "CARGO_BUILD_TARGET"), true);
+    const flagged = computeReuseKey({
+      ...baseInput,
+      env: { ...process.env, RUSTFLAGS: "-C debuginfo=0", CARGO_ENCODED_RUSTFLAGS: "", CARGO_BUILD_TARGET: "" },
+    });
+    assert.notEqual(first.key, flagged.key);
+    fs.writeFileSync(path.join(dir, "crates/alpha/Cargo.toml"), `${fs.readFileSync(path.join(dir, "crates/alpha/Cargo.toml"), "utf8")}\n# changed\n`);
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "member manifest"]);
+    const member = computeReuseKey({
+      ...baseInput,
+      env: { ...process.env, RUSTFLAGS: "", CARGO_ENCODED_RUSTFLAGS: "", CARGO_BUILD_TARGET: "" },
+    });
+    assert.notEqual(first.key, member.key);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   it("refuses to compute a key without a repository identity", () => {
     const dir = repo();
     assert.throws(

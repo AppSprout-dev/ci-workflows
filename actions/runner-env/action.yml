@@ -121,7 +121,7 @@ runs:
         INPUT_CACHE_ROOT: ${{ inputs.cache-root }}
         INPUT_MAX_WORKERS: ${{ inputs.max-workers }}
         INPUT_CACHE_MAX_GB: ${{ inputs.cache-max-gb }}
-        CI_FORK_PR: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
+        CI_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
       run: bash "${GITHUB_ACTION_PATH}/setup.sh"
 
     - name: Isolate runner environment (Windows)
@@ -140,7 +140,7 @@ runs:
         INPUT_CACHE_ROOT: ${{ inputs.cache-root }}
         INPUT_MAX_WORKERS: ${{ inputs.max-workers }}
         INPUT_CACHE_MAX_GB: ${{ inputs.cache-max-gb }}
-        CI_FORK_PR: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
+        CI_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
       run: |
         $ErrorActionPreference = 'Stop'
         $setup = Join-Path $env:GITHUB_ACTION_PATH 'setup.ps1'

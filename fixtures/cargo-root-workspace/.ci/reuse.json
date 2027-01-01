@@ -1,0 +1,10 @@
+{
+  "jobs": {
+    "test": {
+      "inputs": [
+        "Cargo.toml",
+        "Cargo.lock"
+      ]
+    }
+  }
+}

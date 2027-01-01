@@ -13,16 +13,36 @@ if [ "${RESULT_REUSE_SKIP:-false}" = "true" ]; then
   exit 0
 fi
 
+insert_cargo_args() {
+  local cmd="$1"
+  local args="$2"
+  case "${cmd}" in
+    *" -- "*)
+      printf '%s %s -- %s' "${cmd%% -- *}" "${args}" "${cmd#* -- }"
+      ;;
+    *" --")
+      printf '%s %s --' "${cmd% --}" "${args}"
+      ;;
+    *)
+      printf '%s %s' "${cmd}" "${args}"
+      ;;
+  esac
+}
+
 if [ "${TEST_SELECT_MODE:-full}" = "subset" ] && [ -n "${TEST_SELECT_ARGS:-}" ]; then
   echo "run-selected-tests: subset ${TEST_SELECT_ARGS}"
   rewritten="${command_text}"
   case "${command_text}" in
-    cargo\ test*|*\ cargo\ test*)
+    *cargo\ test*)
       rewritten="$(printf '%s' "${command_text}" | sed -E 's/(^|[[:space:]])--workspace([[:space:]]|$)/ /g; s/(^|[[:space:]])--all([[:space:]]|$)/ /g; s/[[:space:]]+/ /g; s/^[[:space:]]+//; s/[[:space:]]+$//')"
+      rewritten="$(insert_cargo_args "${rewritten}" "${TEST_SELECT_ARGS}")"
+      ;;
+    *)
+      rewritten="${rewritten} ${TEST_SELECT_ARGS}"
       ;;
   esac
   # shellcheck disable=SC2086
-  bash -lc "${rewritten} ${TEST_SELECT_ARGS}"
+  bash -lc "${rewritten}"
   exit $?
 fi
 

@@ -12,6 +12,7 @@ Cargo fail-closed reuse, crate-level affected-test selection, a persistent per-r
 - A conftest `from pkg import *` runs the full suite even when the package `__init__.py` lists a submodule in `__all__` without importing it. A change to that submodule is not treated as a mapped subset.
 - Result reuse rejects a stored record whose `repository` field is missing or does not match the current repository, and the job runs.
 - Defaults stay `off` or empty, so a v0.4.0 caller that leaves the new inputs unset sees no behavior change.
+- Fork detection requires a `pull_request` event, so push, merge-queue, schedule, and dispatch runs warm the persistent cache. Cache maintenance holds `.setup.lock` and skips claimed slots and active overflow directories. Fork pull requests see only their scratch cache. A root cargo package maps `src/`, `tests/`, `benches/`, `examples/`, `Cargo.toml`, and `build.rs`; any other unmapped path runs the full suite. Selected cargo `-p` flags are inserted before `--`. The cargo reuse key also covers `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_TARGET`, `cargo -V`, `rustc -V`, and every member `Cargo.toml`. Repositories that share one runner share the slot-0 `target/` budget.
 
 The maintainer tags `v0.4.1` and moves `v0` after review. This pull request does not create those tags.
 

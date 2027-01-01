@@ -197,6 +197,101 @@ describe("cargo test selection", () => {
     assert.equal(applyCargoSelection("cargo test --workspace --all-targets", "-p alpha -p beta"), "cargo test --all-targets -p alpha -p beta");
   });
 
+  it("puts cargo -p flags before --", () => {
+    assert.equal(
+      applyCargoSelection("cargo test --workspace -- --nocapture", "-p alpha -p beta"),
+      "cargo test -p alpha -p beta -- --nocapture",
+    );
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "fake-cargo-"));
+    fs.writeFileSync(
+      path.join(bin, "cargo"),
+      "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\"\n",
+    );
+    fs.chmodSync(path.join(bin, "cargo"), 0o755);
+    const ran = spawnSync("bash", [path.resolve(__dirname, "..", "tools/run-selected-tests.sh")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        TEST_COMMAND: `${bin}/cargo test --workspace -- --nocapture`,
+        TEST_SELECT_MODE: "subset",
+        TEST_SELECT_ARGS: "-p alpha -p beta",
+      },
+    });
+    assert.equal(ran.status, 0, ran.stderr || ran.stdout);
+    assert.match(ran.stdout, /(?:^|\n)test -p alpha -p beta -- --nocapture(?:\n|$)/);
+    fs.rmSync(bin, { recursive: true, force: true });
+  });
+
+  it("runs the full suite when an unmapped root-workspace file changes", () => {
+    const fixture = path.resolve(__dirname, "..", "fixtures", "cargo-root-workspace");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cargo-root-"));
+    copyDir(fixture, dir);
+    git(dir, ["init", "-q", "-b", "main"]);
+    git(dir, ["config", "user.email", "ci@example.com"]);
+    git(dir, ["config", "user.name", "ci"]);
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "base"]);
+    const config = loadConfig(dir, ".ci/test-select.json");
+    writeMap(path.join(dir, config.map_path), buildMap(dir, config, { sourceRun: "1", commit: "base" }));
+    const base = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(path.join(dir, "data/schema.sql"), "select 2;\n");
+    fs.writeFileSync(
+      path.join(dir, "crates/gamma/src/lib.rs"),
+      "pub fn ping() -> &'static str {\n    \"broken\"\n}\n\n#[cfg(test)]\nmod tests {\n    use super::ping;\n    #[test]\n    fn pings() { assert_eq!(ping(), \"gamma\"); }\n}\n",
+    );
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "change schema and gamma"]);
+    const decision = selectTests({
+      workdir: dir,
+      config,
+      map: readMap(path.join(dir, config.map_path)),
+      eventName: "pull_request",
+      ref: "refs/pull/1/merge",
+      integrationBranch: "main",
+      baseSha: base,
+    });
+    assert.equal(decision.mode, "full");
+    const subset = spawnSync("cargo", ["test", "-p", "rootpkg"], { cwd: dir, encoding: "utf8" });
+    assert.equal(subset.status, 0, subset.stderr || subset.stdout);
+    const full = spawnSync("cargo", ["test", "--workspace"], { cwd: dir, encoding: "utf8" });
+    assert.notEqual(full.status, 0);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("ignores the configured cargo map path when selecting tests", () => {
+    const fixture = path.resolve(__dirname, "..", "fixtures", "cargo-root-workspace");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cargo-map-path-"));
+    copyDir(fixture, dir);
+    git(dir, ["init", "-q", "-b", "main"]);
+    git(dir, ["config", "user.email", "ci@example.com"]);
+    git(dir, ["config", "user.name", "ci"]);
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "base"]);
+    const config = loadConfig(dir, ".ci/test-select.json");
+    writeMap(path.join(dir, config.map_path), buildMap(dir, config, { sourceRun: "1", commit: "base" }));
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "write map"]);
+    const base = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+    const map = readMap(path.join(dir, config.map_path));
+    fs.appendFileSync(path.join(dir, "crates/gamma/src/lib.rs"), "\n// changed\n");
+    fs.appendFileSync(path.join(dir, config.map_path), "\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "change gamma and map"]);
+    const decision = selectTests({
+      workdir: dir,
+      config,
+      map,
+      eventName: "pull_request",
+      ref: "refs/pull/1/merge",
+      integrationBranch: "main",
+      baseSha: base,
+    });
+    assert.equal(decision.mode, "subset");
+    assert.deepEqual(decision.selected, ["gamma"]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   it("refuses cargo reuse when Cargo.lock is not a declared input", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cargo-reuse-"));
     copyDir(FIXTURE, dir);

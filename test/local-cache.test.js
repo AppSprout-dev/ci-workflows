@@ -157,6 +157,7 @@ describe("persistent local cache", () => {
         GITHUB_JOB: "test",
         INPUT_FORCE_ISOLATION: "true",
         INPUT_CACHE_ROOT: cache,
+        GITHUB_EVENT_NAME: "pull_request",
         CI_FORK_PR: "true",
       },
     });
@@ -164,8 +165,89 @@ describe("persistent local cache", () => {
     const envText = fs.readFileSync(envFile, "utf8");
     assert.match(envText, /untrusted\/99-test/);
     assert.doesNotMatch(envText, /CI_CACHE_SLOT=[0-3]/);
-    const trustedTarget = path.join(cache, "fork-runner", "target");
+    assert.match(envText, /CI_CACHE_SLOT=fork/);
+    const trustedRoot = path.join(cache, "fork-runner");
+    assert.doesNotMatch(envText, new RegExp(`CI_RUNNER_CACHE_ROOT=${trustedRoot}$`, "m"));
+    assert.match(envText, /CI_RUNNER_CACHE_ROOT=.*untrusted\/99-test/);
+    const trustedTarget = path.join(trustedRoot, "target");
     assert.equal(fs.existsSync(trustedTarget), false);
+    const scratch = envText
+      .split(/\n/)
+      .find((line) => line.startsWith("CI_RUNNER_CACHE_ROOT="))
+      .slice("CI_RUNNER_CACHE_ROOT=".length);
+    fs.mkdirSync(path.join(trustedRoot, "target-slot-1"), { recursive: true });
+    fs.writeFileSync(path.join(trustedRoot, "target-slot-1", "keep.txt"), "claimed\n");
+    fs.mkdirSync(path.join(trustedRoot, "target-claims", "slot-1"), { recursive: true });
+    const release = spawnSync("bash", [path.join(ROOT, "actions/runner-env/release-cache.sh")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CI_RUNNER_CACHE_ROOT: scratch,
+        CI_CACHE_SLOT: "fork",
+        CI_CACHE_MAX_GB: "1",
+      },
+    });
+    assert.equal(release.status, 0, release.stderr || release.stdout);
+    assert.equal(fs.existsSync(scratch), false);
+    assert.equal(fs.existsSync(path.join(trustedRoot, "target-slot-1", "keep.txt")), true);
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("does not treat a push as a fork pull request when CI_FORK_PR is true", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-push-"));
+    const cache = path.join(work, "cache");
+    const envFile = path.join(work, "github.env");
+    const outFile = path.join(work, "github.output");
+    fs.writeFileSync(envFile, "");
+    fs.writeFileSync(outFile, "");
+    const setup = spawnSync("bash", [path.join(ROOT, "actions/runner-env/setup.sh")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        RUNNER_NAME: "push-runner",
+        RUNNER_ENVIRONMENT: "self-hosted",
+        GITHUB_ENV: envFile,
+        GITHUB_PATH: path.join(work, "github.path"),
+        GITHUB_OUTPUT: outFile,
+        GITHUB_EVENT_NAME: "push",
+        INPUT_FORCE_ISOLATION: "true",
+        INPUT_CACHE_ROOT: cache,
+        CI_FORK_PR: "true",
+      },
+    });
+    assert.equal(setup.status, 0, setup.stderr || setup.stdout);
+    const envText = fs.readFileSync(envFile, "utf8");
+    assert.doesNotMatch(envText, /untrusted\//);
+    assert.match(envText, /CI_CACHE_SLOT=0/);
+    assert.match(envText, new RegExp(`CI_RUNNER_CACHE_ROOT=${path.join(cache, "push-runner")}$`, "m"));
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("skips claimed target slots and active overflow dirs during maintenance", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-maintain-"));
+    const cacheRoot = path.join(work, "cache");
+    fs.mkdirSync(path.join(cacheRoot, "target-claims", "slot-1"), { recursive: true });
+    fs.mkdirSync(path.join(cacheRoot, "target-claims", "overflow-b-test"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheRoot, "target-claims", "overflow-b-test", "owner"),
+      `b test ${Math.floor(Date.now() / 1000)}\n`,
+    );
+    fs.mkdirSync(path.join(cacheRoot, "target-slot-1"), { recursive: true });
+    fs.mkdirSync(path.join(cacheRoot, "target-slot-2"), { recursive: true });
+    fs.mkdirSync(path.join(cacheRoot, "target-overflow-b-test"), { recursive: true });
+    fs.mkdirSync(path.join(cacheRoot, "target-overflow-stale"), { recursive: true });
+    fs.writeFileSync(path.join(cacheRoot, "target-slot-1", "keep.txt"), "claimed-slot\n");
+    fs.writeFileSync(path.join(cacheRoot, "target-slot-2", "drop.txt"), "free-slot\n");
+    fs.writeFileSync(path.join(cacheRoot, "target-overflow-b-test", "keep.txt"), "active-overflow\n");
+    fs.writeFileSync(path.join(cacheRoot, "target-overflow-stale", "drop.txt"), "stale-overflow\n");
+    const maintain = spawnSync("bash", [path.join(ROOT, "actions/runner-env/local-cache.sh"), "maintain", cacheRoot, "0"], {
+      encoding: "utf8",
+    });
+    assert.equal(maintain.status, 0, maintain.stderr || maintain.stdout);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-slot-1", "keep.txt")), true);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-slot-2")), false);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-overflow-b-test", "keep.txt")), true);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-overflow-stale")), false);
     fs.rmSync(work, { recursive: true, force: true });
   });
 

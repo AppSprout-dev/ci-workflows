@@ -1,0 +1,11 @@
+[package]
+name = "rootpkg"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+members = ["crates/alpha", "crates/beta", "crates/gamma"]
+resolver = "2"
+
+[lib]
+path = "src/lib.rs"

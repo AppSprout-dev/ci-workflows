@@ -485,6 +485,7 @@ function detectToolchains() {
   };
   capture("dotnet", ["--version"]);
   capture("rustc", ["-V"]);
+  capture("cargo", ["-V"]);
   capture("python3", ["--version"]);
   capture("node", ["--version"]);
   return out;

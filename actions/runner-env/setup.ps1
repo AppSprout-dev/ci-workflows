@@ -142,8 +142,9 @@ function Add-WorkerCap {
 }
 
 function Test-ForkPullRequest {
+    if ($env:GITHUB_EVENT_NAME -ne 'pull_request') { return $false }
     if ($env:CI_FORK_PR -eq 'true') { return $true }
-    if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -and -not [string]::IsNullOrWhiteSpace($env:GITHUB_HEAD_REF_REPO) -and -not [string]::IsNullOrWhiteSpace($env:GITHUB_REPOSITORY) -and $env:GITHUB_HEAD_REF_REPO -ne $env:GITHUB_REPOSITORY) {
+    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_HEAD_REF_REPO) -and -not [string]::IsNullOrWhiteSpace($env:GITHUB_REPOSITORY) -and $env:GITHUB_HEAD_REF_REPO -ne $env:GITHUB_REPOSITORY) {
         return $true
     }
     return $false
@@ -291,9 +292,16 @@ $cargoBin = Join-Path $cargoHome 'bin'
     }
 }
 
-Add-GitHubEnv 'CI_CACHE_ROOT' $baseCacheRoot
+$exportedCacheRoot = $cacheRoot
+$exportedCacheBase = $baseCacheRoot
+if (-not [string]::IsNullOrWhiteSpace($forkScratch)) {
+    $exportedCacheRoot = $forkScratch
+    $exportedCacheBase = $forkScratch
+    $cacheSlot = 'fork'
+}
+Add-GitHubEnv 'CI_CACHE_ROOT' $exportedCacheBase
 Add-GitHubEnv 'CI_RUNNER_KEY' $runnerKey
-Add-GitHubEnv 'CI_RUNNER_CACHE_ROOT' $cacheRoot
+Add-GitHubEnv 'CI_RUNNER_CACHE_ROOT' $exportedCacheRoot
 Add-GitHubEnv 'CI_CACHE_SLOT' $cacheSlot
 Add-GitHubEnv 'CI_CACHE_MAX_GB' $cacheMaxGb
 Add-GitHubEnv 'CI_LOCAL_CACHE' 'true'
@@ -575,7 +583,7 @@ if ($warm -eq 'true' -and $installsSkipped -ne 'true') { $warm = 'false' }
 
 @(
     "runner_key=$runnerKey"
-    "cache_root=$cacheRoot"
+    "cache_root=$exportedCacheRoot"
     "rust=$wantRust"
     "python_uv=$wantPython"
     "node=$wantNode"
@@ -585,7 +593,7 @@ if ($warm -eq 'true' -and $installsSkipped -ne 'true') { $warm = 'false' }
 Write-ActionOutput 'isolated' 'true'
 Write-ActionOutput 'warm' $warm
 Write-ActionOutput 'runner_key' $runnerKey
-Write-ActionOutput 'cache_root' $cacheRoot
+Write-ActionOutput 'cache_root' $exportedCacheRoot
 Write-ActionOutput 'local_cache' 'true'
 Write-ActionOutput 'github_cache' 'false'
 Write-ActionOutput 'cache_slot' $cacheSlot
@@ -596,4 +604,4 @@ Write-ActionOutput 'dotnet_ready' $dotnetReady
 Write-ActionOutput 'installs_skipped' $installsSkipped
 
 Write-Output ("runner-env runner_key={0} cache_root={1} isolated=true warm={2} installs_skipped={3} rust_ready={4} python_ready={5} node_ready={6} dotnet_ready={7}" -f `
-    $runnerKey, $cacheRoot, $warm, $installsSkipped, $rustReady, $pythonReady, $nodeReady, $dotnetReady)
+    $runnerKey, $exportedCacheRoot, $warm, $installsSkipped, $rustReady, $pythonReady, $nodeReady, $dotnetReady)

@@ -419,6 +419,26 @@ function listRelFiles(dir, keep) {
 }
 
 /**
+ * @param {string} posix
+ * @returns {boolean}
+ */
+function rootPackageOwns(posix) {
+  if (posix === "Cargo.toml" || posix === "build.rs") {
+    return true;
+  }
+  return (
+    posix === "src" ||
+    posix.startsWith("src/") ||
+    posix === "tests" ||
+    posix.startsWith("tests/") ||
+    posix === "benches" ||
+    posix.startsWith("benches/") ||
+    posix === "examples" ||
+    posix.startsWith("examples/")
+  );
+}
+
+/**
  * @param {string} rel
  * @param {Record<string, { root: string }>} packages
  * @returns {string}
@@ -430,7 +450,7 @@ function packageForPath(rel, packages) {
   for (const [name, row] of Object.entries(packages)) {
     const root = row.root === "." ? "" : row.root;
     if (root === "") {
-      if (bestLen < 0) {
+      if (rootPackageOwns(posix) && bestLen < 0) {
         best = name;
         bestLen = 0;
       }
@@ -539,7 +559,7 @@ function cargoRequiresFullSuite(posix, extraFull) {
 }
 
 /**
- * @param {{ workdir: string, extraFull: string[], map: Record<string, unknown> | null, eventName: string, ref: string, integrationBranch: string, baseSha: string, changedFiles: (workdir: string, baseSha: string) => { ok: boolean, files: string[], reason: string } }} input
+ * @param {{ workdir: string, extraFull: string[], map: Record<string, unknown> | null, mapPath?: string, eventName: string, ref: string, integrationBranch: string, baseSha: string, changedFiles: (workdir: string, baseSha: string) => { ok: boolean, files: string[], reason: string } }} input
  */
 function selectCargoTests(input) {
   /**
@@ -576,7 +596,8 @@ function selectCargoTests(input) {
 
   const files = /** @type {Record<string, { sha256: string, package: string }>} */ (map.files || {});
   const packages = /** @type {Record<string, { name: string }>} */ (map.packages || {});
-  const changed = diff.files.map((rel) => rel.replace(/\\/g, "/")).filter((posix) => posix !== ".ci/test-select-map.json");
+  const mapPath = String(input.mapPath || ".ci/test-select-map.json").replace(/\\/g, "/");
+  const changed = diff.files.map((rel) => rel.replace(/\\/g, "/")).filter((posix) => posix !== mapPath);
   const docsOnly = changed.length > 0 && changed.every((posix) => matchesAny(posix, ["**/*.md", "docs/**", "LICENSE", "LICENSE.*", ".gitignore"]));
 
   for (const posix of changed) {
@@ -655,6 +676,12 @@ function applyCargoSelection(command, args) {
     return trimmed;
   }
   const rewritten = trimmed.replace(/(^|\s)--workspace(\s|$)/g, " ").replace(/(^|\s)--all(\s|$)/g, " ").replace(/\s+/g, " ").trim();
+  const dash = rewritten.search(/\s--(\s|$)/);
+  if (dash >= 0) {
+    const head = rewritten.slice(0, dash).trim();
+    const tail = rewritten.slice(dash).trim();
+    return `${head} ${args} ${tail}`.replace(/\s+/g, " ").trim();
+  }
   return `${rewritten} ${args}`.trim();
 }
 
@@ -983,6 +1010,7 @@ function detectToolchains() {
   };
   capture("dotnet", ["--version"]);
   capture("rustc", ["-V"]);
+  capture("cargo", ["-V"]);
   capture("python3", ["--version"]);
   capture("node", ["--version"]);
   return out;
@@ -1537,6 +1565,7 @@ function selectTests(input) {
       workdir: input.workdir,
       extraFull: input.config.extra_full_suite_paths || [],
       map: input.map,
+      mapPath: input.config.map_path,
       eventName: input.eventName,
       ref: input.ref,
       integrationBranch: input.integrationBranch,

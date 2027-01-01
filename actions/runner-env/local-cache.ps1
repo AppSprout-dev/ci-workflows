@@ -11,6 +11,49 @@ function Get-CacheBytes {
     return $sum
 }
 
+function Enter-CacheLock {
+    param([string]$CacheRoot)
+    if (-not (Test-Path -LiteralPath $CacheRoot)) {
+        New-Item -ItemType Directory -Path $CacheRoot | Out-Null
+    }
+    $lockPath = Join-Path $CacheRoot '.setup.lock'
+    $deadline = [DateTime]::UtcNow.AddMinutes(10)
+    while ($true) {
+        try {
+            return [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        } catch {
+            if ([DateTime]::UtcNow -gt $deadline) { throw }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+}
+
+function Test-SlotClaimed {
+    param([string]$CacheRoot, [string]$Slot)
+    return Test-Path -LiteralPath (Join-Path $CacheRoot ("target-claims/slot-{0}" -f $Slot))
+}
+
+function Test-OverflowActive {
+    param([string]$CacheRoot, [string]$DirName)
+    $slot = $DirName -replace '^target-', ''
+    $claim = Join-Path $CacheRoot ("target-claims/{0}" -f $slot)
+    if (-not (Test-Path -LiteralPath $claim)) { return $false }
+    $ownerFile = Join-Path $claim 'owner'
+    if (Test-Path -LiteralPath $ownerFile) {
+        $parts = (Get-Content -LiteralPath $ownerFile -Raw).Trim().Split(' ')
+        if ($parts.Length -ge 3) {
+            $started = 0
+            [void][int64]::TryParse($parts[2], [ref]$started)
+            $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            if ($started -gt 0 -and ($now - $started) -gt 21600) {
+                Remove-Item -LiteralPath $claim -Recurse -Force -ErrorAction SilentlyContinue
+                return $false
+            }
+        }
+    }
+    return $true
+}
+
 function Claim-TargetSlot {
     param([string]$CacheRoot)
     $claims = Join-Path $CacheRoot 'target-claims'
@@ -48,7 +91,14 @@ function Claim-TargetSlot {
     }
     $run = if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'local' }
     $job = if ($env:GITHUB_JOB) { $env:GITHUB_JOB } else { 'job' }
-    return ("overflow-{0}-{1}" -f $run, $job)
+    $overflow = "overflow-{0}-{1}" -f $run, $job
+    $overflowClaim = Join-Path $claims $overflow
+    if (-not (Test-Path -LiteralPath $overflowClaim)) {
+        New-Item -ItemType Directory -Path $overflowClaim | Out-Null
+    }
+    $owner = "{0} {1} {2}" -f $run, $job, $now
+    Set-Content -LiteralPath (Join-Path $overflowClaim 'owner') -Value $owner -Encoding ascii
+    return $overflow
 }
 
 function Release-TargetSlot {
@@ -66,6 +116,10 @@ function Release-TargetSlot {
         if (Test-Path -LiteralPath $dir) {
             Remove-Item -LiteralPath $dir -Recurse -Force
         }
+        $claim = Join-Path $CacheRoot ("target-claims/{0}" -f $Slot)
+        if (Test-Path -LiteralPath $claim) {
+            Remove-Item -LiteralPath $claim -Recurse -Force
+        }
     }
 }
 
@@ -80,12 +134,22 @@ function Maintain-LocalCache {
     }
     Write-Output ("local-cache: size={0} budget={1} cleanup=start" -f $size, $maxBytes)
     Get-ChildItem -LiteralPath $CacheRoot -Directory -ErrorAction SilentlyContinue | Where-Object {
-        $_.Name -like 'target-overflow-*' -or $_.Name -like 'target-slot-*'
+        $_.Name -like 'target-overflow-*'
     } | ForEach-Object {
-        Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not (Test-OverflowActive -CacheRoot $CacheRoot -DirName $_.Name)) {
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    foreach ($slot in 1, 2, 3) {
+        if (Test-SlotClaimed -CacheRoot $CacheRoot -Slot ([string]$slot)) { continue }
+        $slotDir = Join-Path $CacheRoot ("target-slot-{0}" -f $slot)
+        if (Test-Path -LiteralPath $slotDir) {
+            Remove-Item -LiteralPath $slotDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
     $target = Join-Path $CacheRoot 'target'
-    if (Test-Path -LiteralPath $target) {
+    $slot0Claimed = Test-SlotClaimed -CacheRoot $CacheRoot -Slot '0'
+    if ((Test-Path -LiteralPath $target) -and -not $slot0Claimed) {
         Get-ChildItem -LiteralPath $target -Recurse -Directory -Filter 'incremental' -ErrorAction SilentlyContinue | ForEach-Object {
             Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -104,7 +168,7 @@ function Maintain-LocalCache {
         }
     }
     $size = Get-CacheBytes $CacheRoot
-    if ($size -gt $maxBytes -and (Test-Path -LiteralPath $target)) {
+    if ($size -gt $maxBytes -and (Test-Path -LiteralPath $target) -and -not $slot0Claimed) {
         Get-ChildItem -LiteralPath $target -Force -ErrorAction SilentlyContinue | ForEach-Object {
             Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }
