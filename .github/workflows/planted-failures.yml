@@ -84,7 +84,7 @@ jobs:
 
   plant:
     name: plant
-    needs: [catalog, control]
+    needs: catalog
     runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:

@@ -63,7 +63,9 @@ function main() {
       continue;
     }
     const report = readReport(reportPath);
-    const plant = (report.plants || []).find((entry) => entry.id === id);
+    /** @type {{ id: string, expected: string, observed: string, result: string }[]} */
+    const reported = Array.isArray(report.plants) ? report.plants : [];
+    const plant = reported.find((entry) => entry.id === id);
     if (!plant) {
       plants.push({
         id,
