@@ -1,0 +1,28 @@
+# Private pytest caller on existing self-hosted Linux runners.
+# Copy to .github/workflows/fast-gate.yml. Leave test-select and result-reuse
+# off until one full-suite run on the integration branch has refreshed the map.
+name: fast-gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  ci:
+    uses: AppSprout-dev/ci-workflows/.github/workflows/fast-gate.yml@v0
+    with:
+      runs-on: '["self-hosted","linux"]'
+      lint-command: python3 -m ruff check .
+      test-command: python3 -m pytest -n auto --junitxml="$CI_JUNIT_PATH"
+      toolchains: python-uv
+      shell: bash
+      test-select: off
+      result-reuse: off
+      integration-branch: main
+      zero-work-guard: enforce

@@ -1,0 +1,1535 @@
+/******/ (() => { // webpackBootstrap
+/******/ 	"use strict";
+/******/ 	var __webpack_modules__ = ({
+
+/***/ 917
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+const fs = __nccwpck_require__(24);
+const path = __nccwpck_require__(760);
+const core = __nccwpck_require__(536);
+const { errorMessage } = __nccwpck_require__(357);
+const { parseBoolean } = __nccwpck_require__(844);
+const { loadConfig, buildMap, readMap, writeMap, selectTests } = __nccwpck_require__(219);
+
+async function run() {
+  const workdir = core.getInput("working-directory") || ".";
+  const config = loadConfig(workdir, core.getInput("config") || ".ci/test-select.json");
+  const mapPath = path.resolve(workdir, core.getInput("map-path") || config.map_path);
+  const refresh = parseBoolean(core.getInput("refresh-map") || "false", "refresh-map", { defaultValue: false });
+  const outputPath = path.resolve(workdir, core.getInput("output-path") || "test-select.json");
+  const eventName = core.getInput("event-name") || process.env.GITHUB_EVENT_NAME || "";
+  const ref = core.getInput("ref") || process.env.GITHUB_REF || "";
+  const integrationBranch = core.getInput("integration-branch") || "main";
+  const decision = selectTests({
+    workdir,
+    config,
+    map: readMap(mapPath),
+    eventName,
+    ref,
+    integrationBranch,
+    baseSha: core.getInput("base-sha") || "",
+  });
+
+  if (refresh && decision.mode === "full") {
+    const map = buildMap(workdir, config, {
+      sourceRun: process.env.GITHUB_RUN_ID || "",
+      commit: process.env.GITHUB_SHA || "",
+    });
+    writeMap(mapPath, map);
+    core.info(`test-select: refreshed map at ${mapPath}`);
+  }
+
+  const report = {
+    mode: decision.mode,
+    reason: decision.reason,
+    selected: decision.selected,
+    fail_closed: decision.fail_closed,
+    event: eventName,
+    map_path: mapPath,
+  };
+  fs.writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
+  core.setOutput("mode", decision.mode);
+  core.setOutput("reason", decision.reason);
+  core.setOutput("args", decision.args);
+  core.setOutput("selected", JSON.stringify(decision.selected));
+  core.setOutput("map-path", mapPath);
+  core.info(`test-select: ${decision.mode}; ${decision.reason}`);
+  await core.summary
+    .addHeading("test-select", 2)
+    .addList([
+      `mode: ${decision.mode}`,
+      `reason: ${decision.reason}`,
+      decision.selected.length ? `selected: ${decision.selected.join(", ")}` : "selected: full suite",
+    ])
+    .write();
+}
+
+if (require.main === require.cache[eval('__filename')]) {
+  run().catch((err) => {
+    core.setOutput("mode", "full");
+    core.setOutput("reason", `selector error: ${errorMessage(err)}`);
+    core.setOutput("args", "");
+    core.info(`test-select: full; selector error: ${errorMessage(err)}`);
+  });
+}
+
+module.exports = { run };
+
+
+/***/ },
+
+/***/ 536
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+const fs = __nccwpck_require__(24);
+
+/**
+ * @param {string} name
+ * @returns {string}
+ */
+function inputName(name) {
+  return `INPUT_${String(name).replace(/ /g, "_").toUpperCase()}`;
+}
+
+/**
+ * @param {string} name
+ * @param {{ required?: boolean }} [options]
+ * @returns {string}
+ */
+function getInput(name, options = {}) {
+  const value = process.env[inputName(name)];
+  const text = value == null ? "" : String(value).trim();
+  if (options.required && !text) {
+    throw new Error(`Input required and not supplied: ${name}`);
+  }
+  return text;
+}
+
+/**
+ * @param {string} envName
+ * @param {string} line
+ */
+function appendFile(envName, line) {
+  const target = process.env[envName];
+  if (!target) {
+    return;
+  }
+  fs.appendFileSync(target, `${line}\n`, "utf8");
+}
+
+/**
+ * @param {string} name
+ * @param {unknown} value
+ */
+function setOutput(name, value) {
+  const text = String(value);
+  if (process.env.GITHUB_OUTPUT) {
+    if (text.includes("\n")) {
+      const delimiter = `ghadelimiter_${Date.now()}`;
+      fs.appendFileSync(
+        process.env.GITHUB_OUTPUT,
+        `${name}<<${delimiter}\n${text}\n${delimiter}\n`,
+        "utf8",
+      );
+    } else {
+      appendFile("GITHUB_OUTPUT", `${name}=${text}`);
+    }
+  }
+}
+
+/**
+ * @param {string} message
+ */
+function info(message) {
+  process.stdout.write(`${message}\n`);
+}
+
+/**
+ * @param {string} message
+ */
+function error(message) {
+  process.stdout.write(`::error::${message}\n`);
+}
+
+/**
+ * @param {string} message
+ */
+function setFailed(message) {
+  error(message);
+  process.exitCode = 1;
+}
+
+const summary = {
+  /** @type {string[]} */
+  chunks: [],
+  /**
+   * @param {string} text
+   * @param {number} [level]
+   */
+  addHeading(text, level = 1) {
+    this.chunks.push(`<h${level}>${text}</h${level}>\n`);
+    return this;
+  },
+  /**
+   * @param {string[]} items
+   */
+  addList(items) {
+    this.chunks.push(`<ul>${items.map((item) => `<li>${item}</li>`).join("")}</ul>\n`);
+    return this;
+  },
+  /**
+   * @param {string} text
+   */
+  addRaw(text) {
+    this.chunks.push(String(text));
+    return this;
+  },
+  async write() {
+    const body = this.chunks.join("");
+    this.chunks = [];
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, body, "utf8");
+    } else {
+      process.stdout.write(body);
+    }
+  },
+};
+
+module.exports = { getInput, setOutput, setFailed, info, error, summary };
+
+
+/***/ },
+
+/***/ 357
+(module) {
+
+
+
+/**
+ * @param {unknown} err
+ * @returns {string}
+ */
+function errorMessage(err) {
+  return err instanceof Error ? err.message : String(err);
+}
+
+module.exports = { errorMessage };
+
+
+/***/ },
+
+/***/ 300
+(module) {
+
+
+
+/**
+ * Minimal glob: ** matches across directories, * matches within a segment.
+ * @param {string} pattern
+ * @returns {RegExp}
+ */
+function globToRegExp(pattern) {
+  const normalized = String(pattern || "").replace(/\\/g, "/");
+  let out = "^";
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i];
+    if (ch === "*" && normalized[i + 1] === "*") {
+      out += ".*";
+      i += 1;
+      if (normalized[i + 1] === "/") {
+        i += 1;
+      }
+    } else if (ch === "*") {
+      out += "[^/]*";
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else if ("+.^${}()|[]\\".includes(ch)) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+  }
+  out += "$";
+  return new RegExp(out);
+}
+
+/**
+ * @param {string} relPath
+ * @param {string[]} patterns
+ * @returns {boolean}
+ */
+function matchesAny(relPath, patterns) {
+  const value = String(relPath || "").replace(/\\/g, "/");
+  return (patterns || []).some((pattern) => globToRegExp(pattern).test(value));
+}
+
+module.exports = { globToRegExp, matchesAny };
+
+
+/***/ },
+
+/***/ 220
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+const crypto = __nccwpck_require__(598);
+const fs = __nccwpck_require__(24);
+const path = __nccwpck_require__(760);
+const { spawnSync } = __nccwpck_require__(421);
+
+const REUSE_FORMAT_VERSION = 1;
+const NEVER_ELIGIBLE = new Set(["perf", "perf-gate", "nightly", "paid", "paid-gpu", "gpu", "hardware"]);
+
+/**
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function canonicalize(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalize(item));
+  }
+  if (value && typeof value === "object") {
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      out[key] = canonicalize(/** @type {Record<string, unknown>} */ (value)[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
+function sha256Canonical(value) {
+  return crypto.createHash("sha256").update(JSON.stringify(canonicalize(value))).digest("hex");
+}
+
+/**
+ * @param {string} filePath
+ * @returns {string}
+ */
+function fileSha256(filePath) {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+/**
+ * @param {string} workdir
+ * @param {string} relPath
+ * @returns {string}
+ */
+function gitBlobId(workdir, relPath) {
+  const result = spawnSync("git", ["hash-object", relPath], { cwd: workdir, encoding: "utf8" });
+  if (result.status === 0 && result.stdout.trim()) {
+    return result.stdout.trim();
+  }
+  const full = path.resolve(workdir, relPath);
+  if (!fs.existsSync(full)) {
+    throw new Error(`declared input is missing: ${relPath}`);
+  }
+  return fileSha256(full);
+}
+
+/**
+ * @param {{ jobId: string, command: string, args?: string[], inputs: string[], workdir: string, reuseConfigPath: string, workflowPath: string, ciWorkflowsSha: string, toolchains?: Record<string, string>, envNames?: string[], env?: NodeJS.ProcessEnv, osName?: string, arch?: string, runnerImage?: string, repository?: string }} input
+ */
+function computeKey(input) {
+  /** @type {Record<string, string>} */
+  const blobs = {};
+  for (const rel of input.inputs || []) {
+    blobs[rel.replace(/\\/g, "/")] = gitBlobId(input.workdir, rel);
+  }
+  const reusePath = path.resolve(input.workdir, input.reuseConfigPath);
+  const workflowPath = path.resolve(input.workdir, input.workflowPath);
+  const env = input.env || process.env;
+  /** @type {Record<string, string>} */
+  const declaredEnv = {};
+  for (const name of input.envNames || []) {
+    declaredEnv[name] = env[name] == null ? "" : String(env[name]);
+  }
+  const payload = {
+    reuse_format_version: REUSE_FORMAT_VERSION,
+    job_id: input.jobId,
+    command: input.command,
+    args: input.args || [],
+    inputs: blobs,
+    reuse_config_sha256: fs.existsSync(reusePath) ? fileSha256(reusePath) : "",
+    workflow_sha256: fs.existsSync(workflowPath) ? fileSha256(workflowPath) : "",
+    ci_workflows_sha: input.ciWorkflowsSha || "",
+    toolchains: input.toolchains || {},
+    os: input.osName || process.platform,
+    arch: input.arch || process.arch,
+    runner_image: input.runnerImage || env.ImageOS || env.RUNNER_OS || "",
+    repository: input.repository || env.GITHUB_REPOSITORY || "",
+    env: declaredEnv,
+  };
+  return { key: sha256Canonical(payload), payload };
+}
+
+/**
+ * @param {string} jobId
+ * @param {{ kind?: string, nondeterministic?: boolean, inputs?: string[], fork?: boolean }} job
+ */
+function eligibility(jobId, job) {
+  const kind = String((job && job.kind) || jobId || "").toLowerCase();
+  if (NEVER_ELIGIBLE.has(kind) || NEVER_ELIGIBLE.has(String(jobId || "").toLowerCase())) {
+    return { eligible: false, reason: `${jobId} is never eligible for reuse` };
+  }
+  if (job && job.nondeterministic) {
+    return { eligible: false, reason: "job is marked nondeterministic" };
+  }
+  if (job && job.fork) {
+    return { eligible: false, reason: "fork pull requests are not eligible" };
+  }
+  if (!job || !Array.isArray(job.inputs) || job.inputs.length === 0) {
+    return { eligible: false, reason: "job has no declared inputs" };
+  }
+  return { eligible: true, reason: "eligible for shadow lookup" };
+}
+
+/**
+ * @param {Record<string, unknown>} record
+ * @returns {string}
+ */
+function recordHash(record) {
+  const copy = { ...record };
+  delete copy.record_sha256;
+  return sha256Canonical(copy);
+}
+
+/**
+ * @param {string} dir
+ * @param {Record<string, unknown>} record
+ */
+function writeRecord(dir, record) {
+  if (record.result !== "success") {
+    throw new Error("only successful results are recorded");
+  }
+  const body = { ...record, record_sha256: "" };
+  body.record_sha256 = recordHash(body);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${record.key}.json`), `${JSON.stringify(body, null, 2)}\n`);
+  return body;
+}
+
+/**
+ * @param {string} dir
+ * @param {string} key
+ */
+function readRecord(dir, key) {
+  const file = path.join(dir, `${key}.json`);
+  if (!fs.existsSync(file)) {
+    return null;
+  }
+  try {
+    const record = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!record || record.record_sha256 !== recordHash(record)) {
+      return null;
+    }
+    if (record.key !== key || record.result !== "success") {
+      return null;
+    }
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {{ eligible: boolean, reason: string, record: { run_id?: string } | null, configChanged: boolean }} input
+ */
+function shadowDecision(input) {
+  if (!input.eligible) {
+    return { prediction: "would-run", reason: input.reason, skip: false };
+  }
+  if (input.configChanged) {
+    return { prediction: "would-run", reason: "reuse config or declared inputs changed", skip: false };
+  }
+  if (input.record && input.record.run_id) {
+    return {
+      prediction: "would-reuse",
+      reason: `would reuse from run ${input.record.run_id}`,
+      skip: false,
+      reused_from_run: String(input.record.run_id),
+    };
+  }
+  return { prediction: "would-run", reason: "no matching record", skip: false };
+}
+
+/**
+ * @param {string} workdir
+ * @param {string} baseSha
+ * @param {string[]} paths
+ */
+function configChanged(workdir, baseSha, paths) {
+  if (!baseSha) {
+    return true;
+  }
+  const present = spawnSync("git", ["cat-file", "-e", `${baseSha}^{commit}`], { cwd: workdir });
+  if (present.status !== 0) {
+    return true;
+  }
+  for (const rel of paths) {
+    const result = spawnSync("git", ["diff", "--quiet", baseSha, "--", rel], { cwd: workdir });
+    if (result.status !== 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * @returns {Record<string, string>}
+ */
+function detectToolchains() {
+  /** @type {Record<string, string>} */
+  const out = {};
+  /**
+   * @param {string} command
+   * @param {string[]} args
+   */
+  const capture = (command, args) => {
+    const result = spawnSync(command, args, { encoding: "utf8" });
+    if (result.status === 0) {
+      out[command] = String(result.stdout || result.stderr || "").trim();
+    }
+  };
+  capture("dotnet", ["--version"]);
+  capture("rustc", ["-V"]);
+  capture("python3", ["--version"]);
+  capture("node", ["--version"]);
+  return out;
+}
+
+module.exports = {
+  REUSE_FORMAT_VERSION,
+  canonicalize,
+  sha256Canonical,
+  computeKey,
+  eligibility,
+  writeRecord,
+  readRecord,
+  shadowDecision,
+  configChanged,
+  detectToolchains,
+  recordHash,
+  fileSha256,
+};
+
+
+/***/ },
+
+/***/ 219
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+const crypto = __nccwpck_require__(598);
+const fs = __nccwpck_require__(24);
+const path = __nccwpck_require__(760);
+const { spawnSync } = __nccwpck_require__(421);
+const { matchesAny } = __nccwpck_require__(300);
+const { sha256Canonical, fileSha256 } = __nccwpck_require__(220);
+
+const MAP_FORMAT_VERSION = 1;
+const DOCS_ONLY_PATHS = ["**/*.md", "docs/**", "LICENSE", "LICENSE.*", ".gitignore"];
+const DEFAULT_FULL_SUITE_PATHS = [
+  "pyproject.toml",
+  "setup.py",
+  "setup.cfg",
+  "pytest.ini",
+  "tox.ini",
+  "uv.lock",
+  "poetry.lock",
+  "Pipfile",
+  "Pipfile.lock",
+  "requirements.txt",
+  "requirements*.txt",
+  "**/conftest.py",
+  ".github/**",
+  ".ci/**",
+  "**/*.lock",
+  "Makefile",
+  "**/Makefile",
+];
+
+/**
+ * @param {string} filePath
+ * @returns {string}
+ */
+function sha256File(filePath) {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+/**
+ * @param {string} workdir
+ * @param {string} rel
+ * @returns {string}
+ */
+function posixRel(workdir, rel) {
+  return path.relative(workdir, path.resolve(workdir, rel)).replace(/\\/g, "/");
+}
+
+/**
+ * @param {string} dir
+ * @param {(rel: string) => boolean} [keep]
+ * @returns {string[]}
+ */
+function listRelFiles(dir, keep) {
+  /** @type {string[]} */
+  const out = [];
+  /**
+   * @param {string} current
+   */
+  const walk = (current) => {
+    if (!fs.existsSync(current)) {
+      return;
+    }
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      if (entry.name === ".git" || entry.name === ".ci-workflows" || entry.name === "node_modules") {
+        continue;
+      }
+      const full = path.join(current, entry.name);
+      const rel = path.relative(dir, full).replace(/\\/g, "/");
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (!keep || keep(rel)) {
+        out.push(rel);
+      }
+    }
+  };
+  walk(dir);
+  return out.sort();
+}
+
+/**
+ * @param {unknown} raw
+ */
+function parseConfig(raw) {
+  const src = raw && typeof raw === "object" ? /** @type {Record<string, unknown>} */ (raw) : {};
+  const language = String(src.language || "pytest");
+  const sourceRoots = Array.isArray(src.source_roots) ? src.source_roots.map(String) : ["."];
+  const testRoots = Array.isArray(src.test_roots) ? src.test_roots.map(String) : ["tests"];
+  const extraFull = Array.isArray(src.full_suite_paths) ? src.full_suite_paths.map(String) : [];
+  return {
+    version: Number(src.version || 1),
+    language,
+    source_roots: sourceRoots,
+    test_roots: testRoots,
+    full_suite_paths: [...DEFAULT_FULL_SUITE_PATHS, ...extraFull],
+    map_path: String(src.map_path || ".ci/test-select-map.json"),
+    plugin: src.plugin ? String(src.plugin) : "",
+  };
+}
+
+/**
+ * @param {string} workdir
+ * @param {string} configPath
+ */
+function loadConfig(workdir, configPath) {
+  const full = path.resolve(workdir, configPath || ".ci/test-select.json");
+  if (!fs.existsSync(full)) {
+    return parseConfig({});
+  }
+  return parseConfig(JSON.parse(fs.readFileSync(full, "utf8")));
+}
+
+/**
+ * @returns {{ os: string, arch: string, python: string, pytest: string }}
+ */
+function detectEnvironment() {
+  const python = spawnSync("python3", ["--version"], { encoding: "utf8" });
+  const pytest = spawnSync("python3", ["-m", "pytest", "--version"], { encoding: "utf8" });
+  return {
+    os: process.platform,
+    arch: process.arch,
+    python: String(python.stdout || python.stderr || "").trim(),
+    pytest: pytest.status === 0 ? String(pytest.stdout || pytest.stderr || "").trim() : "",
+  };
+}
+
+/**
+ * @param {string} workdir
+ * @param {string[]} files
+ * @returns {Record<string, { ok: boolean, imports: string[], error?: string }>}
+ */
+function scanImports(workdir, files) {
+  if (!files.length) {
+    return {};
+  }
+  const scriptCandidates = [
+    __nccwpck_require__.ab + "pytest_imports.py",
+    __nccwpck_require__.ab + "pytest_imports1.py",
+  ];
+  const script = scriptCandidates.find((candidate) => fs.existsSync(candidate)) || scriptCandidates[0];
+  const result = spawnSync("python3", [script, ...files.map((rel) => path.resolve(workdir, rel))], {
+    encoding: "utf8",
+    cwd: workdir,
+    maxBuffer: 20 * 1024 * 1024,
+  });
+  if (result.status !== 0) {
+    throw new Error(`import scan failed: ${result.stderr || result.stdout || "python3 error"}`);
+  }
+  const parsed = JSON.parse(result.stdout || "{}");
+  /** @type {Record<string, { ok: boolean, imports: string[], error?: string }>} */
+  const out = {};
+  for (const rel of files) {
+    const abs = path.resolve(workdir, rel);
+    const row = parsed[abs] || parsed[rel];
+    if (!row || row.ok !== true) {
+      out[rel] = { ok: false, imports: [], error: row && row.error ? String(row.error) : "unreadable" };
+    } else {
+      out[rel] = { ok: true, imports: Array.isArray(row.imports) ? row.imports.map(String) : [] };
+    }
+  }
+  return out;
+}
+
+/**
+ * @param {string} rel
+ * @param {string[]} roots
+ */
+function underRoots(rel, roots) {
+  return roots.some((root) => {
+    const prefix = root === "." ? "" : `${root.replace(/\\/g, "/").replace(/\/$/, "")}/`;
+    return prefix === "" || rel === root.replace(/\\/g, "/") || rel.startsWith(prefix);
+  });
+}
+
+/**
+ * @param {string} rel
+ */
+function moduleAliases(rel) {
+  const noExt = rel.replace(/\.py$/, "");
+  const parts = noExt.split("/").filter((part) => part && part !== ".");
+  /** @type {string[]} */
+  const aliases = [];
+  if (!parts.length) {
+    return aliases;
+  }
+  if (parts[parts.length - 1] === "__init__") {
+    parts.pop();
+  }
+  for (let i = 0; i < parts.length; i += 1) {
+    aliases.push(parts.slice(i).join("."));
+  }
+  aliases.push(parts[parts.length - 1]);
+  return [...new Set(aliases.filter(Boolean))];
+}
+
+/**
+ * @param {string} workdir
+ * @param {ReturnType<typeof parseConfig>} config
+ */
+function collectPythonFiles(workdir, config) {
+  const files = listRelFiles(workdir, (rel) => rel.endsWith(".py"));
+  const sources = files.filter(
+    (rel) => underRoots(rel, config.source_roots) && !underRoots(rel, config.test_roots) && path.basename(rel) !== "conftest.py",
+  );
+  const tests = files.filter(
+    (rel) =>
+      underRoots(rel, config.test_roots) &&
+      (path.basename(rel).startsWith("test_") || path.basename(rel).endsWith("_test.py")),
+  );
+  return { sources, tests, allPy: files };
+}
+
+/**
+ * @param {Record<string, string[]>} fileImports
+ * @param {string[]} sourceFiles
+ */
+function buildAliasIndex(fileImports, sourceFiles) {
+  /** @type {Record<string, string[]>} */
+  const index = {};
+  for (const rel of sourceFiles) {
+    for (const alias of moduleAliases(rel)) {
+      index[alias] = index[alias] || [];
+      if (!index[alias].includes(rel)) {
+        index[alias].push(rel);
+      }
+    }
+  }
+  return index;
+}
+
+/**
+ * @param {string} workdir
+ * @param {ReturnType<typeof parseConfig>} config
+ * @param {{ sourceRun?: string, commit?: string }} [meta]
+ */
+function buildMap(workdir, config, meta) {
+  if (config.language !== "pytest" && !config.plugin) {
+    throw new Error(`no selector for language ${config.language}`);
+  }
+  const { sources, tests } = collectPythonFiles(workdir, config);
+  const scanned = scanImports(workdir, [...sources, ...tests]);
+  for (const rel of [...sources, ...tests]) {
+    if (!scanned[rel] || !scanned[rel].ok) {
+      throw new Error(`cannot parse ${rel}: ${(scanned[rel] && scanned[rel].error) || "unknown"}`);
+    }
+  }
+  /** @type {Record<string, { sha256: string, imports: string[] }>} */
+  const sourceMap = {};
+  for (const rel of sources) {
+    sourceMap[rel] = { sha256: sha256File(path.join(workdir, rel)), imports: scanned[rel].imports };
+  }
+  /** @type {Record<string, { sha256: string, imports: string[] }>} */
+  const testMap = {};
+  for (const rel of tests) {
+    testMap[rel] = { sha256: sha256File(path.join(workdir, rel)), imports: scanned[rel].imports };
+  }
+  const env = detectEnvironment();
+  const body = {
+    format_version: MAP_FORMAT_VERSION,
+    language: config.language,
+    environment: env,
+    generated_commit: (meta && meta.commit) || "",
+    source_run: (meta && meta.sourceRun) || "",
+    sources: sourceMap,
+    tests: testMap,
+  };
+  return { ...body, map_sha256: sha256Canonical(body) };
+}
+
+/**
+ * @param {unknown} raw
+ */
+function verifyMap(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { ok: false, reason: "selection map is missing or unreadable" };
+  }
+  const map = /** @type {Record<string, unknown>} */ (raw);
+  if (Number(map.format_version) !== MAP_FORMAT_VERSION) {
+    return { ok: false, reason: "selection map format is unknown" };
+  }
+  const copy = { ...map };
+  const claimed = String(copy.map_sha256 || "");
+  delete copy.map_sha256;
+  if (!claimed || claimed !== sha256Canonical(copy)) {
+    return { ok: false, reason: "selection map hash does not match" };
+  }
+  return { ok: true, reason: "map hash matches", map };
+}
+
+/**
+ * @param {Record<string, unknown>} map
+ * @param {{ os: string, arch: string, python: string, pytest: string }} env
+ */
+function environmentMatches(map, env) {
+  const recorded = map.environment && typeof map.environment === "object" ? /** @type {Record<string, string>} */ (map.environment) : {};
+  if (recorded.os !== env.os || recorded.arch !== env.arch) {
+    return false;
+  }
+  if (recorded.python && env.python && recorded.python !== env.python) {
+    return false;
+  }
+  if (recorded.pytest && env.pytest && recorded.pytest !== env.pytest) {
+    return false;
+  }
+  if (!recorded.pytest && env.pytest) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * @param {string} workdir
+ * @param {string} baseSha
+ * @returns {{ ok: boolean, files: string[], reason: string }}
+ */
+function changedFiles(workdir, baseSha) {
+  if (!baseSha) {
+    return { ok: false, files: [], reason: "base commit is missing" };
+  }
+  const present = spawnSync("git", ["cat-file", "-e", `${baseSha}^{commit}`], { cwd: workdir });
+  if (present.status !== 0) {
+    return { ok: false, files: [], reason: "base commit is not available" };
+  }
+  const diff = spawnSync("git", ["diff", "--name-only", `${baseSha}...HEAD`], { cwd: workdir, encoding: "utf8" });
+  if (diff.status !== 0) {
+    const fallback = spawnSync("git", ["diff", "--name-only", baseSha], { cwd: workdir, encoding: "utf8" });
+    if (fallback.status !== 0) {
+      return { ok: false, files: [], reason: "changed file list is unavailable" };
+    }
+    return {
+      ok: true,
+      files: String(fallback.stdout || "")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+      reason: "diff against base",
+    };
+  }
+  return {
+    ok: true,
+    files: String(diff.stdout || "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean),
+    reason: "diff against base",
+  };
+}
+
+/**
+ * @param {Record<string, { imports: string[] }>} sources
+ * @param {Record<string, { imports: string[] }>} tests
+ * @param {Record<string, { imports: string[] }>} [conftests]
+ */
+function reverseDeps(sources, tests, conftests) {
+  const aliasIndex = buildAliasIndex(
+    Object.fromEntries(Object.entries(sources).map(([rel, row]) => [rel, row.imports])),
+    Object.keys(sources),
+  );
+  /** @type {Record<string, Set<string>>} */
+  const importedBy = {};
+  /**
+   * @param {string} from
+   * @param {string[]} imports
+   */
+  const add = (from, imports) => {
+    for (const name of imports) {
+      const hits = aliasIndex[name] || aliasIndex[name.split(".")[0]] || [];
+      for (const target of hits) {
+        importedBy[target] = importedBy[target] || new Set();
+        importedBy[target].add(from);
+      }
+    }
+  };
+  for (const [rel, row] of Object.entries(sources)) {
+    add(rel, row.imports || []);
+  }
+  for (const [rel, row] of Object.entries(tests)) {
+    add(rel, row.imports || []);
+  }
+  for (const [rel, row] of Object.entries(conftests || {})) {
+    add(rel, row.imports || []);
+  }
+  return importedBy;
+}
+
+/**
+ * @param {string} workdir
+ * @returns {string[]}
+ */
+function listConftestFiles(workdir) {
+  return listRelFiles(workdir, (rel) => path.basename(rel) === "conftest.py");
+}
+
+/**
+ * @param {string} start
+ * @param {Record<string, Set<string>>} importedBy
+ * @param {Set<string>} conftests
+ */
+function importedByConftest(start, importedBy, conftests) {
+  const queue = [start];
+  const seen = new Set();
+  while (queue.length) {
+    const current = queue.shift();
+    if (!current || seen.has(current)) {
+      continue;
+    }
+    seen.add(current);
+    if (current !== start && conftests.has(current)) {
+      return true;
+    }
+    for (const next of importedBy[current] || []) {
+      queue.push(next);
+    }
+  }
+  return false;
+}
+
+/**
+ * @param {string} start
+ * @param {Record<string, Set<string>>} importedBy
+ * @param {Set<string>} tests
+ */
+function affectedTests(start, importedBy, tests) {
+  /** @type {Set<string>} */
+  const found = new Set();
+  const queue = [start];
+  const seen = new Set();
+  while (queue.length) {
+    const current = queue.shift();
+    if (!current || seen.has(current)) {
+      continue;
+    }
+    seen.add(current);
+    if (tests.has(current)) {
+      found.add(current);
+    }
+    for (const next of importedBy[current] || []) {
+      queue.push(next);
+    }
+  }
+  return found;
+}
+
+/**
+ * @param {{ workdir: string, config: ReturnType<typeof parseConfig>, map: Record<string, unknown> | null, eventName: string, ref: string, integrationBranch: string, baseSha: string, forceFull?: boolean }} input
+ */
+function selectTests(input) {
+  /**
+   * @param {string} reason
+   */
+  const full = (reason) => ({
+    mode: "full",
+    reason,
+    selected: /** @type {string[]} */ ([]),
+    args: "",
+    fail_closed: true,
+  });
+
+  if (input.forceFull) {
+    return { mode: "full", reason: "full suite requested", selected: [], args: "", fail_closed: false };
+  }
+  const eventName = String(input.eventName || "");
+  const ref = String(input.ref || "");
+  const branch = String(input.integrationBranch || "main");
+  if (eventName === "schedule" || eventName === "workflow_dispatch") {
+    return { mode: "full", reason: "nightly or manual run uses the full suite", selected: [], args: "", fail_closed: false };
+  }
+  if (eventName === "push" && (ref === `refs/heads/${branch}` || ref.endsWith(`/${branch}`))) {
+    return { mode: "full", reason: `push to ${branch} uses the full suite`, selected: [], args: "", fail_closed: false };
+  }
+  if (eventName === "merge_group") {
+    return { mode: "full", reason: "merge queue uses the full suite", selected: [], args: "", fail_closed: false };
+  }
+  if (eventName !== "pull_request") {
+    return full(`event ${eventName || "(unknown)"} is not a pull request`);
+  }
+
+  if (input.config.language !== "pytest" && !input.config.plugin) {
+    return full(`no selector for language ${input.config.language}`);
+  }
+  if (input.config.plugin) {
+    return full("custom selector plugins are not trusted in this release");
+  }
+
+  const verified = verifyMap(input.map);
+  if (!verified.ok || !verified.map) {
+    return full(verified.reason);
+  }
+  const map = verified.map;
+  const env = detectEnvironment();
+  if (!environmentMatches(map, env)) {
+    return full("selection map was built in another environment");
+  }
+
+  const diff = changedFiles(input.workdir, input.baseSha);
+  if (!diff.ok) {
+    return full(diff.reason);
+  }
+  if (!diff.files.length) {
+    return full("changed file list is empty");
+  }
+
+  const sources = /** @type {Record<string, { sha256: string, imports: string[] }>} */ (map.sources || {});
+  const tests = /** @type {Record<string, { sha256: string, imports: string[] }>} */ (map.tests || {});
+  const known = new Set([...Object.keys(sources), ...Object.keys(tests)]);
+  const mapPath = String(input.config.map_path || "").replace(/\\/g, "/");
+  const changed = diff.files.map((rel) => rel.replace(/\\/g, "/")).filter((posix) => posix !== mapPath);
+  const docsOnly = changed.length > 0 && changed.every((posix) => matchesAny(posix, DOCS_ONLY_PATHS));
+
+  for (const posix of changed) {
+    if (matchesAny(posix, input.config.full_suite_paths) || path.basename(posix) === "conftest.py") {
+      return full(`${posix} requires the full suite`);
+    }
+    if (docsOnly && matchesAny(posix, DOCS_ONLY_PATHS)) {
+      continue;
+    }
+    const fullPath = path.join(input.workdir, posix);
+    if (!fs.existsSync(fullPath)) {
+      return full(`${posix} was removed`);
+    }
+    if (!known.has(posix)) {
+      return full(`${posix} is new or unmapped`);
+    }
+    const recorded = sources[posix] || tests[posix];
+    if (!recorded || !recorded.sha256) {
+      return full(`${posix} is missing from the selection map`);
+    }
+  }
+
+  for (const rel of known) {
+    const fullPath = path.join(input.workdir, rel);
+    if (!fs.existsSync(fullPath)) {
+      return full(`${rel} from the map is missing on disk`);
+    }
+    const current = sha256File(fullPath);
+    const recorded = sources[rel] || tests[rel];
+    if (recorded.sha256 !== current && !diff.files.includes(rel)) {
+      return full(`selection map is stale for ${rel}`);
+    }
+  }
+
+  let currentMap;
+  try {
+    currentMap = buildMap(input.workdir, input.config, {});
+  } catch (err) {
+    return full(`current tree cannot be mapped: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const conftestFiles = listConftestFiles(input.workdir);
+  const scannedConftest = scanImports(input.workdir, conftestFiles);
+  /** @type {Record<string, { imports: string[] }>} */
+  const conftests = {};
+  for (const rel of conftestFiles) {
+    if (!scannedConftest[rel] || !scannedConftest[rel].ok) {
+      return full(`cannot parse ${rel}`);
+    }
+    conftests[rel] = { imports: scannedConftest[rel].imports };
+  }
+  const importedBy = reverseDeps(currentMap.sources, currentMap.tests, conftests);
+  const testSet = new Set(Object.keys(currentMap.tests));
+  const conftestSet = new Set(conftestFiles);
+  /** @type {Set<string>} */
+  const selected = new Set();
+  for (const posix of changed) {
+    if (docsOnly && matchesAny(posix, DOCS_ONLY_PATHS)) {
+      continue;
+    }
+    if (importedByConftest(posix, importedBy, conftestSet)) {
+      return full(`${posix} is imported by conftest.py`);
+    }
+    if (testSet.has(posix)) {
+      selected.add(posix);
+      continue;
+    }
+    for (const testFile of affectedTests(posix, importedBy, testSet)) {
+      selected.add(testFile);
+    }
+  }
+
+  const list = [...selected].sort();
+  if (!list.length) {
+    return full("selector mapped no tests");
+  }
+  if (list.length === testSet.size) {
+    return { mode: "full", reason: "selection covers the full suite", selected: list, args: "", fail_closed: false };
+  }
+  return {
+    mode: "subset",
+    reason: `selected ${list.length} of ${testSet.size} test files`,
+    selected: list,
+    args: list.join(" "),
+    fail_closed: false,
+  };
+}
+
+/**
+ * @param {string} mapPath
+ * @param {Record<string, unknown>} map
+ */
+function writeMap(mapPath, map) {
+  fs.mkdirSync(path.dirname(path.resolve(mapPath)), { recursive: true });
+  fs.writeFileSync(mapPath, `${JSON.stringify(map, null, 2)}\n`);
+}
+
+/**
+ * @param {string} mapPath
+ */
+function readMap(mapPath) {
+  if (!mapPath || !fs.existsSync(mapPath)) {
+    return null;
+  }
+  try {
+    return JSON.parse(fs.readFileSync(mapPath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+module.exports = {
+  MAP_FORMAT_VERSION,
+  DOCS_ONLY_PATHS,
+  DEFAULT_FULL_SUITE_PATHS,
+  parseConfig,
+  loadConfig,
+  detectEnvironment,
+  buildMap,
+  verifyMap,
+  selectTests,
+  writeMap,
+  readMap,
+  changedFiles,
+  listRelFiles,
+  posixRel,
+  fileSha256,
+};
+
+
+/***/ },
+
+/***/ 844
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+const { errorMessage } = __nccwpck_require__(357);
+
+const TRUE_ALIASES = ["1", "true", "yes", "on"];
+const FALSE_ALIASES = ["0", "false", "no", "off"];
+const KNOWN_TOOLCHAINS = ["rust", "python-uv", "node", "dotnet"];
+const KNOWN_SHELLS = ["bash", "pwsh"];
+
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
+function textOf(value) {
+  return value == null ? "" : String(value);
+}
+
+/**
+ * @param {unknown} raw
+ * @param {string} name
+ * @param {{ required?: boolean, defaultValue?: boolean }} [options]
+ * @returns {boolean}
+ */
+function parseBoolean(raw, name, options) {
+  const opts = options || {};
+  const original = textOf(raw);
+  const text = original.trim().toLowerCase();
+  if (!text) {
+    if (opts.required) {
+      throw new Error(`${name} is required and must be true or false`);
+    }
+    return Boolean(opts.defaultValue);
+  }
+  if (TRUE_ALIASES.includes(text)) {
+    return true;
+  }
+  if (FALSE_ALIASES.includes(text)) {
+    return false;
+  }
+  throw new Error(
+    `${name} must be true or false (aliases 1/yes/on and 0/no/off); got ${JSON.stringify(original)}`,
+  );
+}
+
+/**
+ * @param {unknown} raw
+ * @param {string} [name]
+ * @returns {string}
+ */
+function parseShell(raw, name) {
+  const label = name || "shell";
+  const text = textOf(raw).trim();
+  const value = text || "bash";
+  if (!KNOWN_SHELLS.includes(value)) {
+    throw new Error(`${label} must be bash or pwsh; got ${JSON.stringify(textOf(raw))}`);
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} raw
+ * @param {string} [name]
+ * @returns {string[]}
+ */
+function parseToolchains(raw, name) {
+  const label = name || "toolchains";
+  const text = textOf(raw).trim();
+  if (!text) {
+    return [];
+  }
+  const items = text.split(",").map((item) => item.trim());
+  const seen = new Set();
+  /** @type {string[]} */
+  const out = [];
+  for (const item of items) {
+    if (!item) {
+      throw new Error(`${label} contains an empty name`);
+    }
+    if (!KNOWN_TOOLCHAINS.includes(item)) {
+      throw new Error(
+        `${label} contains unknown name ${JSON.stringify(item)}; allowed: ${KNOWN_TOOLCHAINS.join(",")}`,
+      );
+    }
+    if (seen.has(item)) {
+      throw new Error(`${label} repeats ${JSON.stringify(item)}`);
+    }
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
+}
+
+/**
+ * @param {unknown} raw
+ * @param {string} [name]
+ * @returns {string[] | null}
+ */
+function parseRunsOn(raw, name) {
+  const label = name || "runs-on";
+  const text = textOf(raw).trim();
+  if (!text) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`${label} must be a JSON array of runner labels: ${errorMessage(err)}`);
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error(`${label} must be a non-empty JSON array of runner labels`);
+  }
+  for (const item of parsed) {
+    if (typeof item !== "string" || !item.trim()) {
+      throw new Error(`${label} must be a non-empty JSON array of non-empty strings`);
+    }
+  }
+  return parsed.map((item) => String(item).trim());
+}
+
+/**
+ * @param {unknown} raw
+ * @param {string} name
+ * @returns {boolean}
+ */
+function parseTrueFalse(raw, name) {
+  const original = textOf(raw);
+  const text = original.trim();
+  if (!text || text === "false") {
+    return false;
+  }
+  if (text === "true") {
+    return true;
+  }
+  throw new Error(`${name} must be true or false; got ${JSON.stringify(original)}`);
+}
+
+/**
+ * @param {unknown} raw
+ * @param {string} name
+ * @param {number | null} [defaultValue]
+ * @returns {number}
+ */
+function parseNonNegativeInt(raw, name, defaultValue) {
+  const original = textOf(raw).trim();
+  if (!original) {
+    if (defaultValue == null) {
+      throw new Error(`${name} is required and must be an integer >= 0`);
+    }
+    return defaultValue;
+  }
+  if (!/^[0-9]+$/.test(original)) {
+    throw new Error(`${name} must be an integer >= 0; got ${JSON.stringify(textOf(raw))}`);
+  }
+  return Number(original);
+}
+
+/**
+ * @param {unknown} raw
+ * @param {string} name
+ * @param {number | null} [defaultValue]
+ * @returns {number}
+ */
+function parsePositiveInt(raw, name, defaultValue) {
+  const value = parseNonNegativeInt(raw, name, defaultValue);
+  if (value < 1) {
+    throw new Error(`${name} must be an integer >= 1; got ${JSON.stringify(textOf(raw))}`);
+  }
+  return value;
+}
+
+/**
+ * @param {Record<string, unknown> | null | undefined} inputs
+ * @returns {Record<string, unknown>}
+ */
+function validateProvided(inputs) {
+  const src = inputs || {};
+  /** @type {Record<string, unknown>} */
+  const checked = {};
+  if (Object.prototype.hasOwnProperty.call(src, "shell") && textOf(src.shell).trim()) {
+    checked.shell = parseShell(src.shell, "shell");
+  }
+  if (Object.prototype.hasOwnProperty.call(src, "toolchains")) {
+    checked.toolchains = parseToolchains(src.toolchains, "toolchains");
+  }
+  if (Object.prototype.hasOwnProperty.call(src, "runs-on") || Object.prototype.hasOwnProperty.call(src, "runsOn")) {
+    checked.runsOn = parseRunsOn(src["runs-on"] != null ? src["runs-on"] : src.runsOn, "runs-on");
+  }
+  if (Object.prototype.hasOwnProperty.call(src, "fail-closed") || Object.prototype.hasOwnProperty.call(src, "failClosed")) {
+    const raw = src["fail-closed"] != null ? src["fail-closed"] : src.failClosed;
+    checked.failClosed = parseBoolean(raw, "fail-closed", { defaultValue: false });
+  }
+  if (Object.prototype.hasOwnProperty.call(src, "require-all-needs") || Object.prototype.hasOwnProperty.call(src, "requireAllNeeds")) {
+    const raw = src["require-all-needs"] != null ? src["require-all-needs"] : src.requireAllNeeds;
+    checked.requireAllNeeds = parseBoolean(raw, "require-all-needs", { defaultValue: false });
+  }
+  for (const key of ["rust", "python-uv", "node", "dotnet", "force-isolation"]) {
+    if (Object.prototype.hasOwnProperty.call(src, key)) {
+      checked[key] = parseBoolean(src[key], key, { defaultValue: false });
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(src, "warmup")) {
+    checked.warmup = parseNonNegativeInt(src.warmup, "warmup", 12);
+  }
+  if (Object.prototype.hasOwnProperty.call(src, "repeats")) {
+    checked.repeats = parsePositiveInt(src.repeats, "repeats", 200);
+  }
+  if (Object.prototype.hasOwnProperty.call(src, "static-check") || Object.prototype.hasOwnProperty.call(src, "staticCheck")) {
+    const raw = src["static-check"] != null ? src["static-check"] : src.staticCheck;
+    checked.staticCheck = parseStaticCheck(raw);
+  }
+  if (Object.prototype.hasOwnProperty.call(src, "zero-work-guard") || Object.prototype.hasOwnProperty.call(src, "zeroWorkGuard")) {
+    const raw = src["zero-work-guard"] != null ? src["zero-work-guard"] : src.zeroWorkGuard;
+    checked.zeroWorkGuard = parseZeroWorkGuard(raw);
+  }
+  return checked;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseStaticCheck(raw) {
+  const text = textOf(raw).trim() || "off";
+  if (text !== "off" && text !== "enforce" && text !== "report") {
+    throw new Error(`static-check must be off, enforce, or report; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseZeroWorkGuard(raw) {
+  const text = textOf(raw).trim() || "off";
+  if (text !== "off" && text !== "enforce" && text !== "report") {
+    throw new Error(`zero-work-guard must be off, enforce, or report; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseTestSelect(raw) {
+  const text = textOf(raw).trim() || "off";
+  if (text !== "off" && text !== "enforce") {
+    throw new Error(`test-select must be off or enforce; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseResultReuse(raw) {
+  const text = textOf(raw).trim() || "off";
+  if (text !== "off" && text !== "enforce") {
+    throw new Error(`result-reuse must be off or enforce; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
+module.exports = {
+  TRUE_ALIASES,
+  FALSE_ALIASES,
+  KNOWN_TOOLCHAINS,
+  KNOWN_SHELLS,
+  parseBoolean,
+  parseShell,
+  parseToolchains,
+  parseRunsOn,
+  parseTrueFalse,
+  parseNonNegativeInt,
+  parsePositiveInt,
+  parseStaticCheck,
+  parseZeroWorkGuard,
+  parseTestSelect,
+  parseResultReuse,
+  validateProvided,
+};
+
+
+/***/ },
+
+/***/ 421
+(module) {
+
+module.exports = require("node:child_process");
+
+/***/ },
+
+/***/ 598
+(module) {
+
+module.exports = require("node:crypto");
+
+/***/ },
+
+/***/ 24
+(module) {
+
+module.exports = require("node:fs");
+
+/***/ },
+
+/***/ 760
+(module) {
+
+module.exports = require("node:path");
+
+/***/ }
+
+/******/ 	});
+/************************************************************************/
+/******/ 	// The module cache
+/******/ 	var __webpack_module_cache__ = {};
+/******/ 	
+/******/ 	// The require function
+/******/ 	function __nccwpck_require__(moduleId) {
+/******/ 		// Check if module is in cache
+/******/ 		var cachedModule = __webpack_module_cache__[moduleId];
+/******/ 		if (cachedModule !== undefined) {
+/******/ 			return cachedModule.exports;
+/******/ 		}
+/******/ 		// Create a new module (and put it into the cache)
+/******/ 		var module = __webpack_module_cache__[moduleId] = {
+/******/ 			// no module.id needed
+/******/ 			// no module.loaded needed
+/******/ 			exports: {}
+/******/ 		};
+/******/ 	
+/******/ 		// Execute the module function
+/******/ 		var threw = true;
+/******/ 		try {
+/******/ 			__webpack_modules__[moduleId](module, module.exports, __nccwpck_require__);
+/******/ 			threw = false;
+/******/ 		} finally {
+/******/ 			if(threw) delete __webpack_module_cache__[moduleId];
+/******/ 		}
+/******/ 	
+/******/ 		// Return the exports of the module
+/******/ 		return module.exports;
+/******/ 	}
+/******/ 	
+/************************************************************************/
+/******/ 	/* webpack/runtime/asset-relocator-loader */
+/******/ 	if (typeof __nccwpck_require__ !== 'undefined') __nccwpck_require__.ab = __dirname + "/";
+/******/ 	
+/************************************************************************/
+/******/ 	
+/******/ 	// startup
+/******/ 	// Load entry module and return exports
+/******/ 	// This entry module is referenced by other modules so it can't be inlined
+/******/ 	var __webpack_exports__ = __nccwpck_require__(917);
+/******/ 	module.exports = __webpack_exports__;
+/******/ 	
+/******/ })()
+;

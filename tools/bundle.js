@@ -20,6 +20,8 @@ const ACTIONS = [
   "static-check",
   "shadow-reuse",
   "work-count",
+  "test-select",
+  "result-reuse",
 ];
 
 /**
@@ -39,6 +41,13 @@ async function buildOne(name, outDir) {
     const dest = path.join(outDir, assetName);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, asset.source);
+  }
+  if (name === "test-select") {
+    fs.copyFileSync(path.join(ROOT, "lib", "pytest_imports.py"), path.join(outDir, "pytest_imports.py"));
+    const duplicate = path.join(outDir, "pytest_imports1.py");
+    if (fs.existsSync(duplicate)) {
+      fs.rmSync(duplicate);
+    }
   }
 }
 

@@ -1,0 +1,56 @@
+name: test-select
+description: >
+  Select the pytest files a pull request can affect. Fail closed to the full
+  suite when the map, environment, or changed files cannot be trusted.
+author: AppSprout-dev
+inputs:
+  config:
+    description: Path to .ci/test-select.json.
+    required: false
+    default: .ci/test-select.json
+  map-path:
+    description: Selection map path. Empty uses the config map_path.
+    required: false
+    default: ""
+  working-directory:
+    description: Caller repository root.
+    required: false
+    default: "."
+  event-name:
+    description: GitHub event name.
+    required: false
+    default: ""
+  ref:
+    description: Git ref of the run.
+    required: false
+    default: ""
+  integration-branch:
+    description: Branch whose push and merge runs execute the full suite.
+    required: false
+    default: main
+  base-sha:
+    description: Pull request or merge-group base SHA.
+    required: false
+    default: ""
+  refresh-map:
+    description: When true, write a fresh map after a successful full suite.
+    required: false
+    default: "false"
+  output-path:
+    description: Path to write test-select.json.
+    required: false
+    default: test-select.json
+outputs:
+  mode:
+    description: full or subset.
+  reason:
+    description: Why this selection was chosen.
+  args:
+    description: Space-separated test files when mode is subset.
+  selected:
+    description: JSON array of selected test files.
+  map-path:
+    description: Map path that was read or written.
+runs:
+  using: node24
+  main: dist/index.js

@@ -1,0 +1,67 @@
+name: result-reuse
+description: >
+  Skip a job only when a cryptographic key over every declared input matches a
+  previously passing result. Any doubt runs the job. Shadow mode is separate.
+author: AppSprout-dev
+inputs:
+  mode:
+    description: lookup decides whether to skip. record stores a passing result.
+    required: false
+    default: lookup
+  job-id:
+    description: Job id listed in .ci/reuse.json.
+    required: true
+  command:
+    description: Exact command the job runs.
+    required: false
+    default: ""
+  config:
+    description: Path to .ci/reuse.json.
+    required: false
+    default: .ci/reuse.json
+  record-dir:
+    description: Directory of reuse records.
+    required: false
+    default: ""
+  workflow-path:
+    description: Workflow file hashed into the key.
+    required: false
+    default: .github/workflows/fast-gate.yml
+  working-directory:
+    description: Caller repository root.
+    required: false
+    default: "."
+  ci-workflows-sha:
+    description: ci-workflows commit hashed into the key.
+    required: false
+    default: ""
+  kind:
+    description: Job kind. perf, nightly, paid, gpu, and hardware never reuse.
+    required: false
+    default: ""
+  extra-json:
+    description: Extra key material such as the test-selection fingerprint.
+    required: false
+    default: ""
+  junit-path:
+    description: JUnit path to restore or record.
+    required: false
+    default: ""
+  work-count-path:
+    description: Work-count path to restore or record.
+    required: false
+    default: ""
+outputs:
+  skip:
+    description: true only when a passing result was restored.
+  outcome:
+    description: ran or reused.
+  reason:
+    description: Decision reason.
+  reused-from-run:
+    description: Source run id when outcome is reused.
+  key:
+    description: Computed reuse key.
+runs:
+  using: node24
+  main: dist/index.js

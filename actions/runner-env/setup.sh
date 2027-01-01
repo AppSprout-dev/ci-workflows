@@ -137,6 +137,40 @@ else
   base_cache_root="${CI_CACHE_ROOT:-${HOME}/.ci-cache}"
 fi
 cache_root="${base_cache_root}/${runner_key}"
+mkdir -p "${cache_root}"
+lock_file="${cache_root}/.setup.lock"
+exec 9>"${lock_file}"
+if command -v flock >/dev/null 2>&1; then
+  flock -x 9
+fi
+
+lockfile_key() {
+  local files=(
+    uv.lock poetry.lock Pipfile.lock requirements.txt Cargo.lock package-lock.json
+    packages.lock.json
+  )
+  local found=0
+  local file
+  for file in "${files[@]}"; do
+    if [ -f "${GITHUB_WORKSPACE:-.}/${file}" ] || [ -f "${file}" ]; then
+      found=1
+    fi
+  done
+  if [ "${found}" -eq 0 ]; then
+    printf 'nolock'
+    return 0
+  fi
+  {
+    for file in "${files[@]}"; do
+      if [ -f "${GITHUB_WORKSPACE:-.}/${file}" ]; then
+        sha256sum "${GITHUB_WORKSPACE:-.}/${file}"
+      elif [ -f "${file}" ]; then
+        sha256sum "${file}"
+      fi
+    done
+    printf 'python=%s\n' "${python_version}"
+  } | sha256sum | awk '{print substr($1,1,16)}'
+}
 
 # Save and probe the runner's original Rust homes before this script overwrites
 # them. A plain assignment updates an exported CARGO_HOME/RUSTUP_HOME, and
@@ -156,7 +190,8 @@ CARGO_HOME="${cache_root}/cargo"
 RUSTUP_HOME="${cache_root}/rustup"
 CARGO_TARGET_DIR="${cache_root}/target"
 UV_CACHE_DIR="${cache_root}/uv-cache"
-UV_PROJECT_ENVIRONMENT="${cache_root}/venv-py"
+venv_key="$(lockfile_key)"
+UV_PROJECT_ENVIRONMENT="${cache_root}/venv-${venv_key}-py${python_version}"
 UV_TOOL_DIR="${cache_root}/uv-tools"
 UV_TOOL_BIN_DIR="${cache_root}/uv-bin"
 UV_PYTHON_INSTALL_DIR="${cache_root}/uv-python"
@@ -180,6 +215,7 @@ mkdir -p \
   "${UV_TOOL_BIN_DIR}" \
   "${UV_PYTHON_INSTALL_DIR}" \
   "${PIP_CACHE_DIR}" \
+  "${UV_PROJECT_ENVIRONMENT}" \
   "${NPM_CONFIG_CACHE}" \
   "${YARN_CACHE_FOLDER}" \
   "${PNPM_STORE_DIR}" \

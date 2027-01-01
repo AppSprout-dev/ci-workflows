@@ -49,6 +49,14 @@ inputs:
     description: Committed opt-out file. Default .ci/zero-work-allow.json.
     required: false
     default: ".ci/zero-work-allow.json"
+  test-select-json:
+    description: Optional test-select.json recorded in schema 1.3.0.
+    required: false
+    default: ""
+  result-reuse-json:
+    description: Optional result-reuse.json recorded in schema 1.3.0.
+    required: false
+    default: ""
   jobs-json:
     description: >
       Optional jobs API payload for tests. When empty, the action fetches

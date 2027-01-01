@@ -6,7 +6,7 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schema_version` | string | Schema version. Current value: `1.2.0`. Readers still accept `1.0.0` and `1.1.0`. |
+| `schema_version` | string | Schema version. Current value: `1.3.0`. Readers still accept `1.0.0`, `1.1.0`, and `1.2.0`. |
 | `repo` | string | `owner/name` of the caller repository. |
 | `sha` | string | Commit SHA of the run. |
 | `run_id` | string | GitHub Actions run id. |
@@ -17,6 +17,8 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 | `failed_jobs` | array | One entry per failed job, or per failed JUnit test when XML is present. |
 | `static_check` | object | Optional. Present only when fast-gate static-check ran or was skipped as docs-only. |
 | `zero_work_guard` | object | Optional. Present only when `zero-work-guard` is `report` or `enforce`. |
+| `test_selection` | object | Optional. Present when test-select ran. Records `mode`, `reason`, and selected files. |
+| `result_reuse` | object | Optional. Present when result-reuse ran. Records whether the job ran or reused a prior result. |
 
 ### `jobs[]`
 
@@ -83,7 +85,7 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 
 ```json
 {
-  "schema_version": "1.2.0",
+  "schema_version": "1.3.0",
   "repo": "AppSprout-dev/example",
   "sha": "0123456789abcdef0123456789abcdef01234567",
   "run_id": "1234567890",

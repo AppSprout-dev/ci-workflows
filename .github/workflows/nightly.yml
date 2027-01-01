@@ -37,6 +37,16 @@ on:
         required: false
         type: boolean
         default: false
+      test-select:
+        description: off or enforce. When enforce, a successful nightly run refreshes the selection map.
+        required: false
+        type: string
+        default: off
+      test-select-config:
+        description: Path to the caller test-select config.
+        required: false
+        type: string
+        default: .ci/test-select.json
 
 permissions:
   contents: read
@@ -113,6 +123,24 @@ jobs:
           name: junit-nightly
           path: ${{ runner.temp }}/junit.xml
           if-no-files-found: warn
+      - name: Refresh the selection map
+        if: success() && inputs.test-select != 'off'
+        uses: ./.ci-workflows/actions/test-select
+        with:
+          config: ${{ inputs.test-select-config }}
+          working-directory: ${{ inputs.working-directory }}
+          event-name: schedule
+          refresh-map: "true"
+      - name: Persist isolated selection map
+        if: success() && inputs.test-select != 'off' && steps.runner_env.outputs.isolated == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="${GITHUB_WORKSPACE}/${{ inputs.working-directory }}/.ci/test-select-map.json"
+          dest="${CI_RUNNER_CACHE_ROOT}/test-select-map.json"
+          if [ -f "${src}" ]; then
+            cp "${src}" "${dest}"
+          fi
       - name: Job summary
         if: always()
         uses: ./.ci-workflows/actions/job-summary

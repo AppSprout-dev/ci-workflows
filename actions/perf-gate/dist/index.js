@@ -628,6 +628,30 @@ function parseZeroWorkGuard(raw) {
   return text;
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseTestSelect(raw) {
+  const text = textOf(raw).trim() || "off";
+  if (text !== "off" && text !== "enforce") {
+    throw new Error(`test-select must be off or enforce; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function parseResultReuse(raw) {
+  const text = textOf(raw).trim() || "off";
+  if (text !== "off" && text !== "enforce") {
+    throw new Error(`result-reuse must be off or enforce; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
 module.exports = {
   TRUE_ALIASES,
   FALSE_ALIASES,
@@ -642,6 +666,8 @@ module.exports = {
   parsePositiveInt,
   parseStaticCheck,
   parseZeroWorkGuard,
+  parseTestSelect,
+  parseResultReuse,
   validateProvided,
 };
 

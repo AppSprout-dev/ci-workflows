@@ -82,6 +82,22 @@ inputs:
     description: When true, validate zero-work-guard, including the empty default.
     required: false
     default: "false"
+  test-select:
+    description: off or enforce. Empty is off.
+    required: false
+    default: ""
+  check-test-select:
+    description: When true, validate test-select, including the empty default.
+    required: false
+    default: "false"
+  result-reuse:
+    description: off or enforce. Empty is off.
+    required: false
+    default: ""
+  check-result-reuse:
+    description: When true, validate result-reuse, including the empty default.
+    required: false
+    default: "false"
 runs:
   using: node24
   main: dist/index.js

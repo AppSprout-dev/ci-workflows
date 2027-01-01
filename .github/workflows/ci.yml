@@ -32,7 +32,7 @@ jobs:
       - name: actionlint
         run: actionlint -color
       - name: shellcheck
-        run: shellcheck -x actions/runner-env/setup.sh test/runner-env.sh test/runner-env-rustup-proxies.sh test/runner-env-dotnet-guards.sh
+        run: shellcheck -x actions/runner-env/setup.sh test/runner-env.sh test/runner-env-rustup-proxies.sh test/runner-env-dotnet-guards.sh tools/run-selected-tests.sh
       - name: Install PowerShell and PSScriptAnalyzer
         run: |
           set -euo pipefail
@@ -887,6 +887,16 @@ jobs:
       runs-on: '["ubuntu-latest"]'
       timeout-minutes: 60
 
+  v04-fail-closed-self-test:
+    name: v04-fail-closed-self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pytest
+        run: python3 -m pip install --user pytest
+      - name: Fail-closed selection and reuse fixtures
+        run: node --test test/test-select.test.js test/result-reuse.test.js test/v04-fail-closed.test.js
+
   ci-gate:
     name: ci-gate
     if: always()
@@ -920,13 +930,14 @@ jobs:
       - zero-work-self-test-results
       - planted-failures-broken-gate
       - planted-failures-self-test
+      - v04-fail-closed-self-test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Require every CI job to succeed
         env:
           INPUT_NEEDS-JSON: ${{ toJSON(needs) }}
-          INPUT_REQUIRED-JOBS: lint,runner-env-linux,runner-env-windows,runner-env-windows-powershell,runner-env-windows-keep-dotnet,gate-and-guard,fast-gate-self-test,mixed-self-test-ran-heavy,static-check-pass-self-test,static-check-pass-ran-heavy,build-before-test-self-test,build-before-test-ran,history-self-test,history-self-test-ran,existing-baseline-self-test,static-check-fail-self-test,static-check-docs-only-skip,docs-only-self-test,static-check-linux,static-check-windows,work-count-linux,work-count-windows,zero-work-enforce-self-test,zero-work-report-self-test,zero-work-off-self-test,zero-work-allow-self-test,zero-work-self-test-results,planted-failures-broken-gate,planted-failures-self-test
+          INPUT_REQUIRED-JOBS: lint,runner-env-linux,runner-env-windows,runner-env-windows-powershell,runner-env-windows-keep-dotnet,gate-and-guard,fast-gate-self-test,mixed-self-test-ran-heavy,static-check-pass-self-test,static-check-pass-ran-heavy,build-before-test-self-test,build-before-test-ran,history-self-test,history-self-test-ran,existing-baseline-self-test,static-check-fail-self-test,static-check-docs-only-skip,docs-only-self-test,static-check-linux,static-check-windows,work-count-linux,work-count-windows,zero-work-enforce-self-test,zero-work-report-self-test,zero-work-off-self-test,zero-work-allow-self-test,zero-work-self-test-results,planted-failures-broken-gate,planted-failures-self-test,v04-fail-closed-self-test
           INPUT_FAIL-CLOSED: "true"
           INPUT_REQUIRE-ALL-NEEDS: "true"
         run: node actions/ci-gate/src/index.js

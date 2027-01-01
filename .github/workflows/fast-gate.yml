@@ -114,6 +114,26 @@ on:
         required: false
         type: string
         default: off
+      test-select:
+        description: off or enforce. Default off keeps the full test command on every run.
+        required: false
+        type: string
+        default: off
+      result-reuse:
+        description: off or enforce. Default off never skips a job from a prior result.
+        required: false
+        type: string
+        default: off
+      integration-branch:
+        description: Branch whose push and merge runs execute the full suite and refresh the selection map.
+        required: false
+        type: string
+        default: main
+      test-select-config:
+        description: Path to the caller test-select config.
+        required: false
+        type: string
+        default: .ci/test-select.json
 
 permissions:
   contents: read
@@ -135,6 +155,8 @@ jobs:
       reason: ${{ steps.decide.outputs.reason }}
       static_check: ${{ steps.static_check.outputs.result || steps.static_skip.outputs.result || 'off' }}
       static_check_report: ${{ steps.static_check.outputs.report-path }}
+      test_select: ${{ inputs.test-select }}
+      result_reuse: ${{ inputs.result-reuse }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -160,6 +182,10 @@ jobs:
           static-check: ${{ inputs.static-check }}
           check-zero-work-guard: "true"
           zero-work-guard: ${{ inputs.zero-work-guard }}
+          check-test-select: "true"
+          test-select: ${{ inputs.test-select }}
+          check-result-reuse: "true"
+          result-reuse: ${{ inputs.result-reuse }}
       - name: Build path filters
         id: filters
         uses: ./.ci-workflows/actions/path-filters
@@ -366,10 +392,15 @@ jobs:
     if: needs.changes.outputs.run_heavy == 'true' && inputs.test-command != '' && inputs.build-before-test == false
     runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      outcome: ${{ steps.reuse.outputs.outcome || 'ran' }}
+      reused_from_run: ${{ steps.reuse.outputs.reused-from-run }}
+      test_select_mode: ${{ steps.test_select.outputs.mode }}
+      test_select_reason: ${{ steps.test_select.outputs.reason }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ inputs.shadow-reuse == true && '0' || '1' }}
+          fetch-depth: ${{ (inputs.shadow-reuse == true || inputs.test-select != 'off' || inputs.result-reuse != 'off') && '0' || '1' }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -401,6 +432,39 @@ jobs:
             ~/.cargo/git
             target
           key: fast-gate-test-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/uv.lock', '**/package-lock.json', '**/packages.lock.json') }}
+      - name: Restore selection map and reuse records
+        if: (inputs.test-select != 'off' || inputs.result-reuse != 'off') && steps.runner_env.outputs.isolated != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ inputs.working-directory }}/.ci/test-select-map.json
+            ${{ runner.temp }}/result-reuse
+          key: fast-gate-select-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            fast-gate-select-${{ runner.os }}-
+      - name: Restore isolated selection map
+        if: inputs.test-select != 'off' && steps.runner_env.outputs.isolated == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="${CI_RUNNER_CACHE_ROOT}/test-select-map.json"
+          dest="${GITHUB_WORKSPACE}/${{ inputs.working-directory }}/.ci/test-select-map.json"
+          mkdir -p "$(dirname "${dest}")"
+          if [ -f "${src}" ]; then
+            cp "${src}" "${dest}"
+          fi
+      - name: Select affected tests
+        id: test_select
+        if: inputs.test-select != 'off'
+        uses: ./.ci-workflows/actions/test-select
+        with:
+          config: ${{ inputs.test-select-config }}
+          working-directory: ${{ inputs.working-directory }}
+          event-name: ${{ github.event_name }}
+          ref: ${{ github.ref }}
+          integration-branch: ${{ inputs.integration-branch }}
+          base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          refresh-map: "false"
       - name: Shadow reuse prediction
         if: inputs.shadow-reuse == true
         uses: ./.ci-workflows/actions/shadow-reuse
@@ -410,8 +474,24 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+      - name: Look up a passing result
+        id: reuse
+        if: inputs.result-reuse != 'off'
+        uses: ./.ci-workflows/actions/result-reuse
+        with:
+          mode: lookup
+          job-id: test
+          command: ${{ inputs.test-command }}
+          working-directory: ${{ inputs.working-directory }}
+          ci-workflows-sha: ${{ job.workflow_sha }}
+          record-dir: ${{ steps.runner_env.outputs.isolated == 'true' && format('{0}/result-reuse', steps.runner_env.outputs.cache_root) || format('{0}/result-reuse', runner.temp) }}
+          extra-json: ${{ inputs.test-select != 'off' && format('{{"mode":"{0}","args":"{1}"}}', steps.test_select.outputs.mode, steps.test_select.outputs.args) || '{}' }}
+          junit-path: ${{ runner.temp }}/junit.xml
+          work-count-path: ${{ runner.temp }}/work-count-test.json
+        env:
+          CI_FORK_PR: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
       - name: Clear stale test reports
-        if: inputs.zero-work-guard != 'off'
+        if: inputs.zero-work-guard != 'off' && steps.reuse.outputs.skip != 'true'
         uses: ./.ci-workflows/actions/work-count
         with:
           job: test
@@ -420,15 +500,26 @@ jobs:
           caller-path: ${{ runner.temp }}/caller-work-count.json
           output-path: ${{ runner.temp }}/work-count-test.json
       - name: Unit tests
-        if: inputs.shell != 'pwsh'
+        if: inputs.shell != 'pwsh' && steps.reuse.outputs.skip != 'true' && inputs.test-select == 'off'
         shell: bash
         working-directory: ${{ inputs.working-directory }}
         env:
           CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
           CI_WORK_COUNT_PATH: ${{ runner.temp }}/caller-work-count.json
         run: ${{ inputs.test-command }}
+      - name: Unit tests with selection
+        if: inputs.shell != 'pwsh' && steps.reuse.outputs.skip != 'true' && inputs.test-select != 'off'
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
+          CI_WORK_COUNT_PATH: ${{ runner.temp }}/caller-work-count.json
+          TEST_COMMAND: ${{ inputs.test-command }}
+          TEST_SELECT_MODE: ${{ steps.test_select.outputs.mode }}
+          TEST_SELECT_ARGS: ${{ steps.test_select.outputs.args }}
+        run: bash "${GITHUB_WORKSPACE}/.ci-workflows/tools/run-selected-tests.sh"
       - name: Unit tests (pwsh)
-        if: inputs.shell == 'pwsh'
+        if: inputs.shell == 'pwsh' && steps.reuse.outputs.skip != 'true'
         shell: pwsh
         working-directory: ${{ inputs.working-directory }}
         env:
@@ -443,6 +534,41 @@ jobs:
           junit-path: ${{ runner.temp }}/junit.xml
           caller-path: ${{ runner.temp }}/caller-work-count.json
           output-path: ${{ runner.temp }}/work-count-test.json
+      - name: Record a passing result
+        if: success() && inputs.result-reuse != 'off' && steps.reuse.outputs.skip != 'true'
+        uses: ./.ci-workflows/actions/result-reuse
+        with:
+          mode: record
+          job-id: test
+          command: ${{ inputs.test-command }}
+          working-directory: ${{ inputs.working-directory }}
+          ci-workflows-sha: ${{ job.workflow_sha }}
+          record-dir: ${{ steps.runner_env.outputs.isolated == 'true' && format('{0}/result-reuse', steps.runner_env.outputs.cache_root) || format('{0}/result-reuse', runner.temp) }}
+          extra-json: ${{ inputs.test-select != 'off' && format('{{"mode":"{0}","args":"{1}"}}', steps.test_select.outputs.mode, steps.test_select.outputs.args) || '{}' }}
+          junit-path: ${{ runner.temp }}/junit.xml
+          work-count-path: ${{ runner.temp }}/work-count-test.json
+        env:
+          CI_FORK_PR: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
+      - name: Refresh the selection map after a full suite
+        if: success() && inputs.test-select != 'off' && steps.test_select.outputs.mode == 'full' && github.event_name != 'pull_request'
+        uses: ./.ci-workflows/actions/test-select
+        with:
+          config: ${{ inputs.test-select-config }}
+          working-directory: ${{ inputs.working-directory }}
+          event-name: ${{ github.event_name }}
+          ref: ${{ github.ref }}
+          integration-branch: ${{ inputs.integration-branch }}
+          refresh-map: "true"
+      - name: Persist isolated selection map
+        if: success() && inputs.test-select != 'off' && steps.runner_env.outputs.isolated == 'true' && github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="${GITHUB_WORKSPACE}/${{ inputs.working-directory }}/.ci/test-select-map.json"
+          dest="${CI_RUNNER_CACHE_ROOT}/test-select-map.json"
+          if [ -f "${src}" ]; then
+            cp "${src}" "${dest}"
+          fi
       - name: Upload JUnit XML
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -457,13 +583,27 @@ jobs:
           name: work-count-test
           path: ${{ runner.temp }}/work-count-test.json
           if-no-files-found: ${{ inputs.zero-work-guard == 'enforce' && 'error' || 'warn' }}
+      - name: Upload test selection
+        if: always() && inputs.test-select != 'off'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-select
+          path: ${{ inputs.working-directory }}/test-select.json
+          if-no-files-found: warn
+      - name: Upload result reuse
+        if: always() && inputs.result-reuse != 'off'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-reuse
+          path: ${{ inputs.working-directory }}/result-reuse.json
+          if-no-files-found: warn
       - name: Job summary
         if: always()
         uses: ./.ci-workflows/actions/job-summary
         with:
           title: test
           status: ${{ job.status }}
-          extra: Timings are reported in the job log and are not enforced on the fast gate.
+          extra: ${{ steps.reuse.outputs.outcome == 'reused' && format('Reused from run {0}. {1}', steps.reuse.outputs.reused-from-run, steps.test_select.outputs.reason) || (steps.test_select.outputs.reason || 'Timings are reported in the job log and are not enforced on the fast gate.') }}
 
   build:
     name: build
@@ -719,6 +859,18 @@ jobs:
           pattern: work-count-*
           path: work-count-artifacts
           merge-multiple: false
+      - name: Download test selection
+        if: inputs.test-select != 'off'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-select
+          path: test-select-artifact
+      - name: Download result reuse
+        if: inputs.result-reuse != 'off'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: result-reuse
+          path: result-reuse-artifact
       - name: Write ci-summary.json
         uses: ./.ci-workflows/actions/ci-summary
         with:
@@ -732,6 +884,8 @@ jobs:
           zero-work-jobs: ${{ inputs.build-before-test && 'test-after-build' || 'test' }}
           test-command: ${{ inputs.test-command }}
           zero-work-allow-file: .ci/zero-work-allow.json
+          test-select-json: ${{ inputs.test-select != 'off' && 'test-select-artifact/test-select.json' || '' }}
+          result-reuse-json: ${{ inputs.result-reuse != 'off' && 'result-reuse-artifact/result-reuse.json' || '' }}
       - name: Upload ci-summary.json
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
