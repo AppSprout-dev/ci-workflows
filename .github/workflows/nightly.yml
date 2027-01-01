@@ -8,6 +8,11 @@ on:
         required: false
         type: string
         default: ""
+      light-runs-on:
+        description: JSON array of runner labels for the ci-summary job. Empty falls back to runs-on.
+        required: false
+        type: string
+        default: ""
       nightly-command:
         description: Deep-check command for the caller repository.
         required: true
@@ -48,7 +53,7 @@ on:
         type: string
         default: .ci/test-select.json
       max-workers:
-        description: Cap cargo and pytest workers. Empty leaves today's defaults unchanged.
+        description: Cap cargo, pytest, and .NET workers. Empty leaves today's defaults unchanged.
         required: false
         type: string
         default: ""
@@ -82,12 +87,16 @@ jobs:
           check-shell: "true"
           check-toolchains: "true"
           check-runs-on: "true"
+          check-light-runs-on: "true"
           shell: ${{ inputs.shell }}
           toolchains: ${{ inputs.toolchains }}
           runs-on: ${{ inputs.runs-on }}
+          light-runs-on: ${{ inputs.light-runs-on }}
           force-isolation: ${{ inputs.force-isolation }}
           check-max-workers: "true"
           max-workers: ${{ inputs.max-workers }}
+          check-test-select: "true"
+          test-select: ${{ inputs.test-select }}
       - name: Prepare runner environment
         id: runner_env
         uses: ./.ci-workflows/actions/runner-env
@@ -168,7 +177,7 @@ jobs:
     name: ci-summary
     if: always()
     needs: [nightly]
-    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.light-runs-on != '' && inputs.light-runs-on || inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

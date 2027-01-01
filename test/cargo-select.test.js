@@ -226,7 +226,7 @@ describe("cargo test selection", () => {
   it("does not treat a quoted -- as the cargo argument separator", () => {
     assert.equal(
       applyCargoSelection('cargo test --workspace --features "foo -- bar" -- --nocapture', "-p alpha"),
-      "cargo test --features 'foo -- bar' -p alpha -- --nocapture",
+      'cargo test --features "foo -- bar" -p alpha -- --nocapture',
     );
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "fake-cargo-quoted-"));
     fs.writeFileSync(
@@ -246,6 +246,50 @@ describe("cargo test selection", () => {
     });
     assert.equal(ran.status, 0, ran.stderr || ran.stdout);
     assert.match(ran.stdout, /(?:^|\n)test --features foo -- bar -p alpha -- --nocapture(?:\n|$)/);
+    fs.rmSync(bin, { recursive: true, force: true });
+  });
+
+  it("preserves double-quoted caller args so $FILTER still expands", () => {
+    assert.equal(
+      applyCargoSelection('cargo test --workspace -- --exact "$FILTER"', "-p alpha"),
+      'cargo test -p alpha -- --exact "$FILTER"',
+    );
+    assert.equal(
+      applyCargoSelection("cargo test --workspace -- --exact '$FILTER'", "-p alpha"),
+      "cargo test -p alpha -- --exact '$FILTER'",
+    );
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "fake-cargo-filter-"));
+    fs.writeFileSync(
+      path.join(bin, "cargo"),
+      "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\"\n",
+    );
+    fs.chmodSync(path.join(bin, "cargo"), 0o755);
+    const expanded = spawnSync("bash", [path.resolve(__dirname, "..", "tools/run-selected-tests.sh")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        FILTER: "adds",
+        TEST_COMMAND: `${bin}/cargo test --workspace -- --exact "$FILTER"`,
+        TEST_SELECT_MODE: "subset",
+        TEST_SELECT_ARGS: "-p alpha",
+      },
+    });
+    assert.equal(expanded.status, 0, expanded.stderr || expanded.stdout);
+    assert.match(expanded.stdout, /(?:^|\n)test -p alpha -- --exact adds(?:\n|$)/);
+    const literal = spawnSync("bash", [path.resolve(__dirname, "..", "tools/run-selected-tests.sh")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        FILTER: "adds",
+        TEST_COMMAND: `${bin}/cargo test --workspace -- --exact '$FILTER'`,
+        TEST_SELECT_MODE: "subset",
+        TEST_SELECT_ARGS: "-p alpha",
+      },
+    });
+    assert.equal(literal.status, 0, literal.stderr || literal.stdout);
+    assert.match(literal.stdout, /(?:^|\n)test -p alpha -- --exact \$FILTER(?:\n|$)/);
     fs.rmSync(bin, { recursive: true, force: true });
   });
 

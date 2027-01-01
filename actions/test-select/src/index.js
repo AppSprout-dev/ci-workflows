@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const core = require("../../../lib/action");
 const { errorMessage } = require("../../../lib/errors");
-const { parseBoolean, parseTestSelect } = require("../../../lib/validate");
+const { parseBoolean, parseEnum, parseTestSelect } = require("../../../lib/validate");
 const { loadConfig, buildMap, readMap, writeMap, selectTests } = require("../../../lib/test-select");
 const { scoreWouldHaveMissed } = require("../../../lib/report-mode");
 
@@ -64,7 +64,8 @@ async function scoreReport() {
 }
 
 async function run() {
-  const phase = core.getInput("phase") || "select";
+  const phase = parseEnum(core.getInput("phase"), "phase", ["select", "score"], "select");
+  parseTestSelect(core.getInput("select-mode") || "enforce");
   if (phase === "score") {
     await scoreReport();
     return;
@@ -138,6 +139,9 @@ if (require.main === module) {
     core.setOutput("reason", `selector error: ${errorMessage(err)}`);
     core.setOutput("args", "");
     core.setOutput("run-mode", "full");
+    if (/must be /.test(errorMessage(err))) {
+      core.setFailed(errorMessage(err));
+    }
     core.info(`test-select: full; selector error: ${errorMessage(err)}`);
   });
 }

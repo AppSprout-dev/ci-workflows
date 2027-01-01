@@ -18,12 +18,12 @@ On a busy self-hosted host, the heaviest caller is a Rust workspace whose main j
 
 1. Keep the caller on its existing self-hosted runners.
 2. After the maintainer tags `v0.4.1`, pin that tag or the merge commit. Until then, pin this pull request SHA. This release sits on top of `v0.4.0`.
-3. Call `actions/runner-env` with `rust: true` so `CARGO_HOME`, `CARGO_TARGET_DIR`, `UV_CACHE_DIR`, and `PIP_CACHE_DIR` point at this runner's persistent cache. Do not also restore or save that compiled cache through the GitHub cache service.
+3. Call `actions/runner-env` with `rust: true` so `CARGO_HOME`, `CARGO_TARGET_DIR`, `UV_CACHE_DIR`, and `PIP_CACHE_DIR` point at this runner's persistent cache. The action releases the claimed cargo target slot when the job ends. Do not also restore or save that compiled cache through the GitHub cache service.
 4. Leave `test-select`, `result-reuse`, and `max-workers` at their defaults until one green full-suite run on the integration branch has refreshed the map.
 5. Commit `.ci/test-select.json` with `"language": "cargo"` and `.ci/reuse.json`. Declare `Cargo.toml`, `Cargo.lock`, any toolchain or `.cargo/config` files, and every other file the test job reads. The reuse key covers only declared inputs.
 6. Set `test-select: report` and `result-reuse: report` first. Report mode computes the same crate selection and reuse lookup as enforce, writes the evidence to the job summary and `ci-summary.json`, and still runs the full workspace tests and every job. Keep report mode on for N pull requests of clean evidence: `would_have_missed` stays false, and every would-reuse decision would have been correct.
 7. After those N pull requests, set `test-select: enforce` and `result-reuse: enforce`. Confirm a small crate change runs that crate plus reverse dependents, a `Cargo.lock` or workspace `Cargo.toml` change runs the full suite, and a tampered reuse record runs the tests.
-8. Set `max-workers` only when a job should leave CPU headroom. Empty keeps today's `pytest -n`, `cargo -j`, and `RUST_TEST_THREADS` defaults.
+8. Set `max-workers` only when a job should leave CPU headroom. Empty keeps today's `pytest -n`, `cargo -j`, `RUST_TEST_THREADS`, and .NET processor-count defaults. When `zero-work-guard` is on, cargo libtest output is counted even if the caller does not write JUnit. cargo-nextest JUnit is also accepted.
 9. Add the nightly caller so the selection map refreshes even when no merge landed that day.
 
 ## Fail closed

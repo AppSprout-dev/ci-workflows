@@ -28,25 +28,127 @@ process_start_id() {
   sed 's/.*) //' "/proc/${pid}/stat" 2>/dev/null | awk '{print $20}'
 }
 
-claim_owner_pid() {
+process_cmdline() {
+  local pid="$1"
+  tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true
+}
+
+is_runner_worker_pid() {
+  local pid="$1"
+  local cmd
+  cmd="$(process_cmdline "${pid}")"
+  case "${cmd}" in
+    *Runner.Worker*|*runner.worker*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+find_runner_worker_ancestor() {
   local pid="$$"
-  local parent cmd
+  local parent
   while [ -n "${pid}" ] && [ "${pid}" -gt 1 ]; do
-    cmd="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
-    case "${cmd}" in
-      *Runner.Worker*|*runner.worker*)
-        printf '%s' "${pid}"
-        return 0
-        ;;
-    esac
+    if is_runner_worker_pid "${pid}"; then
+      printf '%s' "${pid}"
+      return 0
+    fi
     parent="$(awk '/^PPid:/ { print $2 }' "/proc/${pid}/status" 2>/dev/null || true)"
     if [ -z "${parent}" ] || [ "${parent}" -le 1 ]; then
       break
     fi
     pid="${parent}"
   done
-  if [ -n "${PPID:-}" ] && [ "${PPID}" -gt 1 ]; then
-    printf '%s' "${PPID}"
+  return 1
+}
+
+find_runner_worker_for_run() {
+  local run_id="$1"
+  local proc pid
+  if [ -z "${run_id}" ] || [ ! -d /proc ]; then
+    return 1
+  fi
+  for proc in /proc/[0-9]*; do
+    pid="${proc#/proc/}"
+    if ! is_runner_worker_pid "${pid}"; then
+      continue
+    fi
+    if [ -r "${proc}/environ" ] && tr '\0' '\n' < "${proc}/environ" 2>/dev/null | grep -qx "GITHUB_RUN_ID=${run_id}"; then
+      printf '%s' "${pid}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 0 = a matching Worker is live, 1 = scan completed and no matching Worker,
+# 2 = cannot prove the job is gone.
+legacy_run_worker_state() {
+  local run_id="$1"
+  local proc pid saw_worker=0 inspected=0
+  if [ -z "${run_id}" ] || ! [[ "${run_id}" =~ ^[0-9]+$ ]] || [ ! -d /proc ]; then
+    return 2
+  fi
+  for proc in /proc/[0-9]*; do
+    pid="${proc#/proc/}"
+    if ! is_runner_worker_pid "${pid}"; then
+      continue
+    fi
+    saw_worker=1
+    if [ -r "${proc}/environ" ]; then
+      inspected=1
+      if tr '\0' '\n' < "${proc}/environ" 2>/dev/null | grep -qx "GITHUB_RUN_ID=${run_id}"; then
+        return 0
+      fi
+    fi
+  done
+  if [ "${saw_worker}" -eq 1 ] && [ "${inspected}" -eq 0 ]; then
+    return 2
+  fi
+  return 1
+}
+
+start_claim_holder() {
+  local claim="$1"
+  local holder_pid
+  (
+    set +e
+    # Close inherited fds, including the setup lock and the command-substitution
+    # pipe. Leaving that pipe open blocks setup after the claim is written.
+    for fd_path in "/proc/${BASHPID}/fd/"*; do
+      fd="${fd_path##*/}"
+      case "${fd}" in
+        0|1|2) ;;
+        *) eval "exec ${fd}>&-" 2>/dev/null || true ;;
+      esac
+    done
+    while [ -d "${claim}" ]; do
+      sleep 0.2
+    done
+  ) >/dev/null 2>&1 &
+  holder_pid="$!"
+  printf '%s\n' "${holder_pid}" > "${claim}/holder"
+  disown "${holder_pid}" 2>/dev/null || true
+  printf '%s' "${holder_pid}"
+}
+
+claim_owner_pid() {
+  local claim="${1:-}"
+  local pid=""
+  pid="$(find_runner_worker_ancestor || true)"
+  if [ -n "${pid}" ]; then
+    printf '%s' "${pid}"
+    return 0
+  fi
+  if [ -n "${GITHUB_RUN_ID:-}" ]; then
+    pid="$(find_runner_worker_for_run "${GITHUB_RUN_ID}" || true)"
+    if [ -n "${pid}" ]; then
+      printf '%s' "${pid}"
+      return 0
+    fi
+  fi
+  if [ -n "${claim}" ] && [ -d "${claim}" ]; then
+    start_claim_holder "${claim}"
     return 0
   fi
   printf '%s' "$$"
@@ -54,18 +156,20 @@ claim_owner_pid() {
 
 claim_owner_line() {
   local now="$1"
+  local claim="${2:-}"
   local pid start
-  pid="$(claim_owner_pid)"
+  pid="$(claim_owner_pid "${claim}")"
   start="$(process_start_id "${pid}")"
   printf '%s %s %s %s %s\n' "${GITHUB_RUN_ID:-local}" "${GITHUB_JOB:-job}" "${now}" "${pid}" "${start:-0}"
 }
 
 owner_is_live() {
   local owner_file="$1"
-  local started pid start now current
+  local run_id started pid start now current worker_state
   if [ ! -f "${owner_file}" ]; then
     return 1
   fi
+  run_id="$(awk '{print $1}' "${owner_file}" 2>/dev/null || true)"
   started="$(awk '{print $3}' "${owner_file}" 2>/dev/null || true)"
   pid="$(awk '{print $4}' "${owner_file}" 2>/dev/null || true)"
   start="$(awk '{print $5}' "${owner_file}" 2>/dev/null || true)"
@@ -77,6 +181,14 @@ owner_is_live() {
         return 0
       fi
     fi
+    return 1
+  fi
+  worker_state=0
+  legacy_run_worker_state "${run_id}" || worker_state=$?
+  if [ "${worker_state}" -eq 0 ]; then
+    return 0
+  fi
+  if [ "${worker_state}" -eq 1 ]; then
     return 1
   fi
   if [ -n "${started}" ] && [ $((now - started)) -le 21600 ]; then
@@ -129,7 +241,7 @@ write_scratch_owner() {
   local now
   now="$(date +%s)"
   mkdir -p "${scratch}"
-  claim_owner_line "${now}" > "${scratch}/owner"
+  claim_owner_line "${now}" "${scratch}" > "${scratch}/owner"
 }
 
 slot_is_claimed() {
@@ -171,14 +283,14 @@ claim_target_slot() {
   for i in 0 1 2 3; do
     claim="${claims}/slot-${i}"
     if mkdir "${claim}" 2>/dev/null; then
-      claim_owner_line "${now}" > "${claim}/owner"
+      claim_owner_line "${now}" "${claim}" > "${claim}/owner"
       printf '%s' "${i}"
       return 0
     fi
     if [ -d "${claim}" ] && ! owner_is_live "${claim}/owner"; then
       rm -rf "${claim}"
       if mkdir "${claim}" 2>/dev/null; then
-        claim_owner_line "${now}" > "${claim}/owner"
+        claim_owner_line "${now}" "${claim}" > "${claim}/owner"
         printf '%s' "${i}"
         return 0
       fi
@@ -186,8 +298,23 @@ claim_target_slot() {
   done
   overflow="overflow-${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-job}"
   mkdir -p "${claims}/${overflow}"
-  claim_owner_line "${now}" > "${claims}/${overflow}/owner"
+  claim_owner_line "${now}" "${claims}/${overflow}" > "${claims}/${overflow}/owner"
   printf '%s' "${overflow}"
+}
+
+stop_claim_holder() {
+  local claim="$1"
+  local pid
+  if [ ! -f "${claim}/holder" ]; then
+    return 0
+  fi
+  pid="$(tr -d '[:space:]' < "${claim}/holder" 2>/dev/null || true)"
+  if [ -z "${pid}" ] || [ "${pid}" -le 1 ] 2>/dev/null; then
+    return 0
+  fi
+  if [ -d "/proc/${pid}" ]; then
+    kill "${pid}" 2>/dev/null || true
+  fi
 }
 
 release_target_slot() {
@@ -198,9 +325,11 @@ release_target_slot() {
   fi
   case "${slot}" in
     0|1|2|3)
+      stop_claim_holder "${cache_root}/target-claims/slot-${slot}"
       rm -rf "${cache_root}/target-claims/slot-${slot}"
       ;;
     overflow-*)
+      stop_claim_holder "${cache_root}/target-claims/${slot}"
       rm -rf "${cache_root}/target-${slot}"
       rm -rf "${cache_root}/target-claims/${slot}"
       ;;

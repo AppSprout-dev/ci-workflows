@@ -8,12 +8,26 @@ const { spawnSync } = require("node:child_process");
 const toolsManifest = require("../defaults/tools.json");
 
 /**
+ * @param {string} platform
+ * @param {string} arch
+ * @returns {string}
+ */
+function platformKeyFor(platform, arch) {
+  const osName = platform === "win32" ? "win32" : platform === "darwin" ? "darwin" : platform === "linux" ? "linux" : "";
+  if (!osName) {
+    throw new Error(`unsupported platform for pinned tools: ${JSON.stringify(platform)}`);
+  }
+  if (arch !== "arm64" && arch !== "x64") {
+    throw new Error(`unsupported architecture for pinned tools: ${JSON.stringify(arch)}`);
+  }
+  return `${osName}-${arch}`;
+}
+
+/**
  * @returns {string}
  */
 function platformKey() {
-  const osName = process.platform === "win32" ? "win32" : process.platform === "darwin" ? "darwin" : "linux";
-  const arch = process.arch === "arm64" ? "arm64" : "x64";
-  return `${osName}-${arch}`;
+  return platformKeyFor(process.platform, process.arch);
 }
 
 /**
@@ -168,4 +182,4 @@ function commandExists(command) {
   return result.status === 0;
 }
 
-module.exports = { ensureTool, runTool, findTsc, toolRoot, platformKey, commandExists };
+module.exports = { ensureTool, runTool, findTsc, toolRoot, platformKey, platformKeyFor, commandExists };

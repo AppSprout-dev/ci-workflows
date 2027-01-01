@@ -13,7 +13,8 @@ if [ "${RESULT_REUSE_SKIP:-false}" = "true" ]; then
   exit 0
 fi
 
-# Split a command string into SHELL_ARGV, honoring quotes and escapes.
+# Split a command string into SHELL_ARGV (decoded) and SHELL_ARGV_RAW (original
+# quoting). Rewrites must emit SHELL_ARGV_RAW so "$FILTER" still expands.
 parse_shell_argv() {
   local input="$1"
   local token=""
@@ -22,9 +23,20 @@ parse_shell_argv() {
   local i=0
   local n=${#input}
   local c
+  local start=0
   SHELL_ARGV=()
+  SHELL_ARGV_RAW=()
   while [ "${i}" -lt "${n}" ]; do
     c="${input:i:1}"
+    if [ "${started}" -eq 0 ]; then
+      case "${c}" in
+        ' '|$'\t'|$'\n')
+          i=$((i + 1))
+          continue
+          ;;
+      esac
+      start="${i}"
+    fi
     if [ -n "${quote}" ]; then
       if [ "${quote}" = "'" ]; then
         if [ "${c}" = "'" ]; then
@@ -46,6 +58,7 @@ parse_shell_argv() {
         ' '|$'\t'|$'\n')
           if [ "${started}" -eq 1 ]; then
             SHELL_ARGV+=("${token}")
+            SHELL_ARGV_RAW+=("${input:start:i-start}")
             token=""
             started=0
           fi
@@ -75,26 +88,11 @@ parse_shell_argv() {
   done
   if [ "${started}" -eq 1 ]; then
     SHELL_ARGV+=("${token}")
+    SHELL_ARGV_RAW+=("${input:start:n-start}")
   fi
 }
 
-quote_shell_arg() {
-  local arg="$1"
-  if [ -z "${arg}" ]; then
-    printf "''"
-    return 0
-  fi
-  case "${arg}" in
-    *[!A-Za-z0-9_./:=+-]*)
-      printf "'%s'" "$(printf '%s' "${arg}" | sed "s/'/'\\\\''/g")"
-      ;;
-    *)
-      printf '%s' "${arg}"
-      ;;
-  esac
-}
-
-join_shell_argv() {
+join_shell_argv_raw() {
   local first=1
   local arg
   for arg in "$@"; do
@@ -103,7 +101,7 @@ join_shell_argv() {
     else
       printf ' '
     fi
-    quote_shell_arg "${arg}"
+    printf '%s' "${arg}"
   done
 }
 
@@ -113,7 +111,8 @@ insert_cargo_args() {
   local dash=-1
   local i
   local -a head=()
-  local -a tail=()
+  local -a head_raw=()
+  local -a tail_raw=()
   local -a extra=()
   local -a out=()
   parse_shell_argv "${cmd}"
@@ -125,24 +124,40 @@ insert_cargo_args() {
   done
   if [ "${dash}" -ge 0 ]; then
     head=("${SHELL_ARGV[@]:0:dash}")
-    tail=("${SHELL_ARGV[@]:dash}")
+    head_raw=("${SHELL_ARGV_RAW[@]:0:dash}")
+    tail_raw=("${SHELL_ARGV_RAW[@]:dash}")
   else
     head=("${SHELL_ARGV[@]}")
+    head_raw=("${SHELL_ARGV_RAW[@]}")
   fi
   for i in "${!head[@]}"; do
     if [ "${head[$i]}" = "--workspace" ] || [ "${head[$i]}" = "--all" ]; then
       continue
     fi
-    out+=("${head[$i]}")
+    out+=("${head_raw[$i]}")
   done
   # TEST_SELECT_ARGS is a space-separated list of -p flags and crate names.
   # shellcheck disable=SC2206
   extra=(${args})
   out+=("${extra[@]}")
-  if [ "${#tail[@]}" -gt 0 ]; then
-    out+=("${tail[@]}")
+  if [ "${#tail_raw[@]}" -gt 0 ]; then
+    out+=("${tail_raw[@]}")
   fi
-  join_shell_argv "${out[@]}"
+  join_shell_argv_raw "${out[@]}"
+}
+
+run_captured() {
+  local cmd="$1"
+  if [ -z "${CI_RUNNER_OUTPUT_PATH:-}" ]; then
+    bash -lc "${cmd}"
+    return $?
+  fi
+  mkdir -p "$(dirname "${CI_RUNNER_OUTPUT_PATH}")"
+  set +e
+  bash -lc "${cmd}" 2>&1 | tee "${CI_RUNNER_OUTPUT_PATH}"
+  local status="${PIPESTATUS[0]}"
+  set -e
+  return "${status}"
 }
 
 if [ "${TEST_SELECT_MODE:-full}" = "subset" ] && [ -n "${TEST_SELECT_ARGS:-}" ]; then
@@ -156,9 +171,9 @@ if [ "${TEST_SELECT_MODE:-full}" = "subset" ] && [ -n "${TEST_SELECT_ARGS:-}" ];
       rewritten="${rewritten} ${TEST_SELECT_ARGS}"
       ;;
   esac
-  bash -lc "${rewritten}"
+  run_captured "${rewritten}"
   exit $?
 fi
 
 echo "run-selected-tests: full suite"
-bash -lc "${command_text}"
+run_captured "${command_text}"

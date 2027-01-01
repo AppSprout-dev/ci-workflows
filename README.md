@@ -41,6 +41,7 @@ This first release does not consume caller secrets inside the shared workflows. 
 
 - `@v0` follows the latest v0.x tag. Use this for normal callers.
 - A full commit SHA is strict pinning. Use this when a repository must not move until someone updates the SHA on purpose.
+- Release `N` accepts artifacts written by release `N-1`. See [docs/cross-version.md](docs/cross-version.md).
 
 ```yaml
 uses: AppSprout-dev/ci-workflows/.github/workflows/fast-gate.yml@0123456789abcdef0123456789abcdef01234567
@@ -78,8 +79,9 @@ In that shape, call `actions/runner-env`, `actions/job-summary`, `actions/ci-gat
 - Private repositories use self-hosted runners.
 - If the caller omits `runs-on`, the workflow picks from `github.event.repository.private`.
 - The default never selects GitHub larger runners. Pass a JSON array when you need specific labels, for example `'["self-hosted","Windows","X64","my-windows-runner"]'`.
+- `light-runs-on` sends light jobs to a second label set. Empty falls back to `runs-on`. Light jobs are change detection when `static-check` is off, docs, lint with no toolchains, `ci-gate`, and `ci-summary`. Test, build, and static-check stay on `runs-on`. A generic Linux ARM64 example is in [examples/linux-light-runners.yml](examples/linux-light-runners.yml).
 
-On GitHub-hosted runners, `runner-env` is a no-op and the workflow restores `actions/cache`. On self-hosted runners, `runner-env` roots toolchain and package caches under `${CI_CACHE_ROOT:-$HOME/.ci-cache}/<runner_key>/` so two runners on one machine do not share `~/.cargo`, `~/.rustup`, uv, npm, NuGet, or `target/`. That persistent cache holds cargo `target/` and registry plus uv/pip, so a self-hosted job does not upload or download those directories through the GitHub cache service. Concurrent jobs on one runner claim separate cargo target slots. Repositories that share one runner share the slot-0 `target/` budget. The cache is bounded by `cache-max-gb` and cleaned when it grows past that bound. Maintenance holds the runner setup lock and skips claimed slots and active overflow directories. Fork pull requests use a scratch cache and do not write the trusted runner cache.
+On GitHub-hosted runners, `runner-env` is a no-op and the workflow restores `actions/cache`. On self-hosted runners, `runner-env` roots toolchain and package caches under `${CI_CACHE_ROOT:-$HOME/.ci-cache}/<runner_key>/` so two runners on one machine do not share `~/.cargo`, `~/.rustup`, uv, npm, NuGet, or `target/`. That persistent cache holds cargo `target/` and registry plus uv/pip, so a self-hosted job does not upload or download those directories through the GitHub cache service. Concurrent jobs on one runner claim separate cargo target slots. `runner-env` releases the claimed slot when the job ends, so the next sequential job reuses the lowest free slot and a warm `target/`. Repositories that share one runner share the slot-0 `target/` budget. The cache is bounded by `cache-max-gb` and cleaned when it grows past that bound. Maintenance holds the runner setup lock and skips claimed slots and active overflow directories. Fork pull requests use a scratch cache and do not write the trusted runner cache.
 
 If a requested toolchain is already on `PATH` and still runs, `runner-env` reuses it. Rust is checked with the runner's original `CARGO_HOME` and `RUSTUP_HOME`, because rustup proxies stop working after those homes move. If that existing Rust is not usable, `runner-env` falls back to the isolated toolchain and puts its bin on `PATH`. It does not install .NET SDK 8.0 over a machine that already has .NET 10. `dotnet-channel` is used only when `dotnet` is requested and no `dotnet` command is on `PATH`. A second `runner-env` call in the same job may reuse this runner's own isolated `dotnet`.
 
@@ -106,15 +108,17 @@ The guard stays opt-in. A caller repository switches it from `off` to `report` o
 
 ## Planted failures
 
-`.github/workflows/planted-failures.yml` copies the commit under test, runs the gate on an unchanged scratch copy, then applies each catalog plant in its own job. The control must be green. Each plant must turn the gate red for the expected reason. A plant that stays green means the gate has a hole. The scratch copy has no remote, and the workflow token stays read-only. Each plant run has its own timeout.
+`.github/workflows/planted-failures.yml` copies the commit under test, runs the gate on an unchanged scratch copy, then applies each catalog plant. The control must be green. Each plant must turn the gate red for the expected reason. A plant that stays green means the gate has a hole. The scratch copy has no remote, and the workflow token stays read-only. Each plant run has its own timeout.
 
-This repository runs that check on a schedule and on pull requests, on standard GitHub-hosted runners. Other repositories stay opt-in. A repository turns the workflow on with a catalog at `.ci/plants/catalog.json` and a caller workflow only after evidence that the negative control is green and each plant goes red for the expected reason. That evidence is a `planted-failures.json` from the run. The repository owner decides, after the shared-workflows maintainer reviews that evidence. `timeout-minutes` is required. Plants should use the fast gate only.
+Callers run that check as one job by default, so a self-hosted caller does not fan out across runners. Set `parallel: true` to run each plant in its own job. That matrix is for this repository's GitHub-hosted self-tests. GitHub caps a matrix at 256 jobs, so a parallel catalog may list at most 256 plants. Each plant `id` must be 1-64 characters from `[A-Za-z0-9._-]`, because the id becomes an artifact and directory name. Any other id fails closed.
+
+This repository runs that check on a schedule and on pull requests, on standard GitHub-hosted runners, with `parallel: true`. Other repositories stay opt-in. A repository turns the workflow on with a catalog at `.ci/plants/catalog.json` and a caller workflow only after evidence that the negative control is green and each plant goes red for the expected reason. That evidence is a `planted-failures.json` from the run. The repository owner decides, after the shared-workflows maintainer reviews that evidence. `timeout-minutes` is required. Plants should use the fast gate only.
 
 ## How to roll out a change safely
 
 1. Open a pull request in this repository.
 2. Wait for this repository's own CI on GitHub-hosted runners.
-3. After merge, the maintainer tags the release (`v0.1.1`) and moves `v0`.
+3. After merge, the maintainer tags the release (`v0.1.1`) and moves `v0`. The move is forward-only; see [RELEASING.md](RELEASING.md).
 4. Try the new tag on one caller repository.
 5. If that caller is green, leave `@v0` in the other callers so they pick up the moved tag.
 
@@ -166,7 +170,7 @@ On a self-hosted runner, the `runner-env` setup lock covers cache and virtualenv
 
 ## Worker cap
 
-`max-workers` on fast-gate or `runner-env` caps `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, and pytest-xdist auto workers. The default is empty, so a caller that leaves it unset keeps today's thread defaults.
+`max-workers` on fast-gate or `runner-env` caps `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, pytest-xdist auto workers, and `DOTNET_PROCESSOR_COUNT` for `dotnet build` and `dotnet test`. The default is empty, so a caller that leaves it unset keeps today's thread defaults.
 
 ## Shadow reuse
 
@@ -179,6 +183,7 @@ Path filtering uses [dorny/paths-filter](https://github.com/dorny/paths-filter),
 ## Examples
 
 - [examples/linux-self-hosted-private.yml](examples/linux-self-hosted-private.yml)
+- [examples/linux-light-runners.yml](examples/linux-light-runners.yml)
 - [examples/windows-self-hosted-private.yml](examples/windows-self-hosted-private.yml)
 - [examples/windows-compiled-app.yml](examples/windows-compiled-app.yml)
 - [examples/public-github-hosted.yml](examples/public-github-hosted.yml)
@@ -196,6 +201,8 @@ Path filtering uses [dorny/paths-filter](https://github.com/dorny/paths-filter),
 - [examples/cargo-nightly.yml](examples/cargo-nightly.yml)
 - [docs/migrate-pytest-caller.md](docs/migrate-pytest-caller.md)
 - [docs/migrate-cargo-caller.md](docs/migrate-cargo-caller.md)
+- [docs/cross-version.md](docs/cross-version.md)
+- [RELEASING.md](RELEASING.md)
 
 ## Developing this repository
 

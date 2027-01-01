@@ -17,14 +17,77 @@ on:
         description: Required job timeout so a hung plant cannot hold a runner.
         required: true
         type: number
+      parallel:
+        description: >
+          When true, run each catalog plant in its own job. Default false keeps
+          one job, so a caller does not fan out across runners. GitHub matrix
+          jobs are capped at 256 plants.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   actions: read
 
 jobs:
+  planted-failures-serial:
+    name: planted-failures
+    if: inputs.parallel != true
+    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+      - name: Validate runner labels
+        uses: ./.ci-workflows/actions/validate-inputs
+        with:
+          check-runs-on: "true"
+          runs-on: ${{ inputs.runs-on }}
+          parallel: ${{ inputs.parallel }}
+      - name: Run planted failures
+        shell: bash
+        env:
+          CATALOG: ${{ inputs.catalog }}
+        run: node .ci-workflows/tools/planted-failures.js --repo . --catalog "$CATALOG" --output planted-failures.json --summary planted-failures-summary.md
+      - name: Write step summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f planted-failures-summary.md ]; then
+            cat planted-failures-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload planted-failures.json
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: planted-failures
+          path: planted-failures.json
+          if-no-files-found: error
+      - name: Write ci-summary.json
+        if: always()
+        uses: ./.ci-workflows/actions/ci-summary
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          output-path: ci-summary.json
+      - name: Upload ci-summary.json
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-summary
+          path: ci-summary.json
+          if-no-files-found: warn
+
   catalog:
     name: catalog
+    if: inputs.parallel == true
     runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
@@ -44,6 +107,7 @@ jobs:
         with:
           check-runs-on: "true"
           runs-on: ${{ inputs.runs-on }}
+          parallel: ${{ inputs.parallel }}
       - name: List catalog plants
         id: ids
         shell: bash
@@ -56,6 +120,7 @@ jobs:
 
   control:
     name: control
+    if: inputs.parallel == true
     needs: catalog
     runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
@@ -84,6 +149,7 @@ jobs:
 
   plant:
     name: plant
+    if: inputs.parallel == true
     needs: catalog
     runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
@@ -117,7 +183,7 @@ jobs:
 
   planted-failures:
     name: planted-failures
-    if: always()
+    if: always() && inputs.parallel == true
     needs: [catalog, control, plant]
     runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}

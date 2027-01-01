@@ -11,7 +11,7 @@ const fs = __nccwpck_require__(24);
 const path = __nccwpck_require__(760);
 const core = __nccwpck_require__(536);
 const { errorMessage } = __nccwpck_require__(357);
-const { parseBoolean, parseTestSelect } = __nccwpck_require__(844);
+const { parseBoolean, parseEnum, parseTestSelect } = __nccwpck_require__(844);
 const { loadConfig, buildMap, readMap, writeMap, selectTests } = __nccwpck_require__(219);
 const { scoreWouldHaveMissed } = __nccwpck_require__(670);
 
@@ -71,7 +71,8 @@ async function scoreReport() {
 }
 
 async function run() {
-  const phase = core.getInput("phase") || "select";
+  const phase = parseEnum(core.getInput("phase"), "phase", ["select", "score"], "select");
+  parseTestSelect(core.getInput("select-mode") || "enforce");
   if (phase === "score") {
     await scoreReport();
     return;
@@ -145,6 +146,9 @@ if (require.main === require.cache[eval('__filename')]) {
     core.setOutput("reason", `selector error: ${errorMessage(err)}`);
     core.setOutput("args", "");
     core.setOutput("run-mode", "full");
+    if (/must be /.test(errorMessage(err))) {
+      core.setFailed(errorMessage(err));
+    }
     core.info(`test-select: full; selector error: ${errorMessage(err)}`);
   });
 }
@@ -230,6 +234,27 @@ function error(message) {
 }
 
 /**
+ * @param {string} name
+ * @param {unknown} value
+ */
+function saveState(name, value) {
+  const text = String(value);
+  process.env[`STATE_${name}`] = text;
+  if (process.env.GITHUB_STATE) {
+    appendFile("GITHUB_STATE", `${name}=${text}`);
+  }
+}
+
+/**
+ * @param {string} name
+ * @returns {string}
+ */
+function getState(name) {
+  const value = process.env[`STATE_${name}`];
+  return value == null ? "" : String(value);
+}
+
+/**
  * @param {string} message
  */
 function setFailed(message) {
@@ -273,7 +298,7 @@ const summary = {
   },
 };
 
-module.exports = { getInput, setOutput, setFailed, info, error, summary };
+module.exports = { getInput, setOutput, setFailed, info, error, saveState, getState, summary };
 
 
 /***/ },
@@ -744,72 +769,71 @@ function selectCargoTests(input) {
  * @returns {string[]}
  */
 function splitCommandArgv(command) {
-  /** @type {string[]} */
-  const tokens = [];
-  let token = "";
-  let quote = "";
-  let started = false;
-  const text = String(command || "");
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text[i];
-    if (quote) {
-      if (quote === "'") {
-        if (c === "'") {
-          quote = "";
-        } else {
-          token += c;
-        }
-      } else if (c === '"') {
-        quote = "";
-      } else if (c === "\\" && i + 1 < text.length) {
-        i += 1;
-        token += text[i];
-      } else {
-        token += c;
-      }
-      started = true;
-      continue;
-    }
-    if (c === " " || c === "\t" || c === "\n") {
-      if (started) {
-        tokens.push(token);
-        token = "";
-        started = false;
-      }
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      quote = c;
-      started = true;
-      continue;
-    }
-    if (c === "\\" && i + 1 < text.length) {
-      i += 1;
-      token += text[i];
-      started = true;
-      continue;
-    }
-    token += c;
-    started = true;
-  }
-  if (started) {
-    tokens.push(token);
-  }
-  return tokens;
+  return splitCommandTokens(command).map((token) => token.value);
 }
 
 /**
- * @param {string} token
- * @returns {string}
+ * Split a command into decoded values plus the original source text of each
+ * token, so a rewrite can keep the caller's quoting.
+ * @param {string} command
+ * @returns {{ raw: string, value: string }[]}
  */
-function quoteCommandArg(token) {
-  if (token === "") {
-    return "''";
+function splitCommandTokens(command) {
+  /** @type {{ raw: string, value: string }[]} */
+  const tokens = [];
+  const text = String(command || "");
+  let i = 0;
+  while (i < text.length) {
+    while (i < text.length && (text[i] === " " || text[i] === "\t" || text[i] === "\n")) {
+      i += 1;
+    }
+    if (i >= text.length) {
+      break;
+    }
+    const start = i;
+    let value = "";
+    let quote = "";
+    while (i < text.length) {
+      const c = text[i];
+      if (quote) {
+        if (quote === "'" && c === "'") {
+          quote = "";
+          i += 1;
+          continue;
+        }
+        if (quote === '"' && c === '"') {
+          quote = "";
+          i += 1;
+          continue;
+        }
+        if (quote === '"' && c === "\\" && i + 1 < text.length) {
+          value += text[i + 1];
+          i += 2;
+          continue;
+        }
+        value += c;
+        i += 1;
+        continue;
+      }
+      if (c === " " || c === "\t" || c === "\n") {
+        break;
+      }
+      if (c === "'" || c === '"') {
+        quote = c;
+        i += 1;
+        continue;
+      }
+      if (c === "\\" && i + 1 < text.length) {
+        value += text[i + 1];
+        i += 2;
+        continue;
+      }
+      value += c;
+      i += 1;
+    }
+    tokens.push({ raw: text.slice(start, i), value });
   }
-  if (/^[A-Za-z0-9_./:=+-]+$/.test(token)) {
-    return token;
-  }
-  return `'${token.replace(/'/g, `'\\''`)}'`;
+  return tokens;
 }
 
 /**
@@ -822,16 +846,16 @@ function applyCargoSelection(command, args) {
   if (!args) {
     return trimmed;
   }
-  const tokens = splitCommandArgv(trimmed);
-  const dash = tokens.indexOf("--");
+  const tokens = splitCommandTokens(trimmed);
+  const dash = tokens.findIndex((token) => token.value === "--");
   const head = dash >= 0 ? tokens.slice(0, dash) : tokens.slice();
   const tail = dash >= 0 ? tokens.slice(dash) : [];
-  const filtered = head.filter((token) => token !== "--workspace" && token !== "--all");
+  const filtered = head.filter((token) => token.value !== "--workspace" && token.value !== "--all");
   const extra = String(args)
     .trim()
     .split(/\s+/)
     .filter(Boolean);
-  return [...filtered, ...extra, ...tail].map(quoteCommandArg).join(" ");
+  return [...filtered.map((token) => token.raw), ...extra, ...tail.map((token) => token.raw)].join(" ");
 }
 
 module.exports = {
@@ -849,6 +873,7 @@ module.exports = {
   cargoRequiresFullSuite,
   selectCargoTests,
   splitCommandArgv,
+  splitCommandTokens,
   applyCargoSelection,
 };
 
@@ -2376,6 +2401,24 @@ function parseBoolean(raw, name, options) {
 
 /**
  * @param {unknown} raw
+ * @param {string} name
+ * @param {string[]} allowed
+ * @param {string} fallback
+ * @returns {string}
+ */
+function parseEnum(raw, name, allowed, fallback) {
+  const text = textOf(raw).trim();
+  if (!text) {
+    return fallback;
+  }
+  if (!allowed.includes(text)) {
+    throw new Error(`${name} must be ${allowed.join(", ")}; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
+/**
+ * @param {unknown} raw
  * @param {string} [name]
  * @returns {string}
  */
@@ -2448,6 +2491,24 @@ function parseRunsOn(raw, name) {
     }
   }
   return parsed.map((item) => String(item).trim());
+}
+
+/**
+ * @param {{ light?: boolean, lightRunsOn?: unknown, runsOn?: unknown, isPrivate?: boolean }} input
+ * @returns {string}
+ */
+function resolveJobRunsOn(input) {
+  const lightRunsOn = textOf(input.lightRunsOn).trim();
+  const runsOn = textOf(input.runsOn).trim();
+  if (input.light && lightRunsOn) {
+    parseRunsOn(lightRunsOn, "light-runs-on");
+    return lightRunsOn;
+  }
+  if (runsOn) {
+    parseRunsOn(runsOn, "runs-on");
+    return runsOn;
+  }
+  return input.isPrivate ? '["self-hosted"]' : '["ubuntu-latest"]';
 }
 
 /**
@@ -2618,9 +2679,11 @@ module.exports = {
   KNOWN_TOOLCHAINS,
   KNOWN_SHELLS,
   parseBoolean,
+  parseEnum,
   parseShell,
   parseToolchains,
   parseRunsOn,
+  resolveJobRunsOn,
   parseTrueFalse,
   parseNonNegativeInt,
   parsePositiveInt,

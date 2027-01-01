@@ -1,0 +1,26 @@
+# Heavy jobs stay on the x64 labels. Light jobs use Linux ARM64 when
+# light-runs-on is set. Empty light-runs-on falls back to runs-on.
+name: fast-gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  ci:
+    uses: AppSprout-dev/ci-workflows/.github/workflows/fast-gate.yml@v0
+    with:
+      runs-on: '["self-hosted","linux","x64"]'
+      light-runs-on: '["self-hosted","linux","arm64"]'
+      lint-command: python3 -m py_compile hello.py
+      test-command: python3 run_tests.py
+      docs-command: test -f README.md
+      working-directory: fixtures/tiny-project
+      shell: bash

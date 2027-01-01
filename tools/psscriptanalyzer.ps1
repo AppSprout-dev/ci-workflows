@@ -4,6 +4,7 @@ foreach ($path in @(
         'actions/runner-env/setup.ps1',
         'actions/runner-env/local-cache.ps1',
         'actions/runner-env/release-cache.ps1',
+        'tools/capture-test-output.ps1',
         'test/runner-env.ps1',
         'test/runner-env-windows-powershell.ps1',
         'test/runner-env-keep-dotnet.ps1',

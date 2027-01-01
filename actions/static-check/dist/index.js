@@ -1467,12 +1467,26 @@ const { spawnSync } = __nccwpck_require__(421);
 const toolsManifest = __nccwpck_require__(20);
 
 /**
+ * @param {string} platform
+ * @param {string} arch
+ * @returns {string}
+ */
+function platformKeyFor(platform, arch) {
+  const osName = platform === "win32" ? "win32" : platform === "darwin" ? "darwin" : platform === "linux" ? "linux" : "";
+  if (!osName) {
+    throw new Error(`unsupported platform for pinned tools: ${JSON.stringify(platform)}`);
+  }
+  if (arch !== "arm64" && arch !== "x64") {
+    throw new Error(`unsupported architecture for pinned tools: ${JSON.stringify(arch)}`);
+  }
+  return `${osName}-${arch}`;
+}
+
+/**
  * @returns {string}
  */
 function platformKey() {
-  const osName = process.platform === "win32" ? "win32" : process.platform === "darwin" ? "darwin" : "linux";
-  const arch = process.arch === "arm64" ? "arm64" : "x64";
-  return `${osName}-${arch}`;
+  return platformKeyFor(process.platform, process.arch);
 }
 
 /**
@@ -1627,7 +1641,7 @@ function commandExists(command) {
   return result.status === 0;
 }
 
-module.exports = { ensureTool, runTool, findTsc, toolRoot, platformKey, commandExists };
+module.exports = { ensureTool, runTool, findTsc, toolRoot, platformKey, platformKeyFor, commandExists };
 
 
 /***/ },
@@ -1708,6 +1722,27 @@ function error(message) {
 }
 
 /**
+ * @param {string} name
+ * @param {unknown} value
+ */
+function saveState(name, value) {
+  const text = String(value);
+  process.env[`STATE_${name}`] = text;
+  if (process.env.GITHUB_STATE) {
+    appendFile("GITHUB_STATE", `${name}=${text}`);
+  }
+}
+
+/**
+ * @param {string} name
+ * @returns {string}
+ */
+function getState(name) {
+  const value = process.env[`STATE_${name}`];
+  return value == null ? "" : String(value);
+}
+
+/**
  * @param {string} message
  */
 function setFailed(message) {
@@ -1751,7 +1786,7 @@ const summary = {
   },
 };
 
-module.exports = { getInput, setOutput, setFailed, info, error, summary };
+module.exports = { getInput, setOutput, setFailed, info, error, saveState, getState, summary };
 
 
 /***/ },

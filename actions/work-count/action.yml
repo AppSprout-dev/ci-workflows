@@ -1,8 +1,9 @@
 name: work-count
 description: >
-  Write work-count-<job>.json from JUnit, TRX, runner output, or a caller file.
-  Cleanup mode deletes stale report files before the caller command runs.
-  This action never changes the test command's exit code; ci-gate decides.
+  Write work-count-<job>.json from JUnit, TRX, cargo libtest or nextest output,
+  runner output, or a caller file. Cleanup mode deletes stale report files
+  before the caller command runs. This action never changes the test command's
+  exit code; ci-gate decides.
 author: AppSprout-dev
 inputs:
   job:
@@ -25,7 +26,7 @@ inputs:
     required: false
     default: ""
   runner-output-path:
-    description: Path to captured runner output.
+    description: Path to captured cargo libtest or pytest output. Empty uses CI_RUNNER_OUTPUT_PATH.
     required: false
     default: ""
   runner-kind:

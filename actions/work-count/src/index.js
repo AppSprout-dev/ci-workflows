@@ -6,6 +6,7 @@ const core = require("../../../lib/action");
 const { writeJson } = require("../../../lib/io");
 const { errorMessage } = require("../../../lib/errors");
 const { readWorkCount } = require("../../../lib/counts");
+const { parseEnum } = require("../../../lib/validate");
 
 /**
  * @param {unknown} value
@@ -89,7 +90,8 @@ function countWork(input) {
   if (!job) {
     throw new Error("job is required");
   }
-  const kind = textOf(input.kind) === "files" ? "files" : "tests";
+  const kindLabel = parseEnum(input.kind, "kind", ["tests", "files"], "tests");
+  const kind = kindLabel === "files" ? "files" : "tests";
   const count = readWorkCount({
     job,
     kind,
@@ -125,10 +127,9 @@ function inputsFromEnv(env) {
 
 async function run() {
   const input = inputsFromEnv();
-  const mode = textOf(input.mode) || "count";
-  if (mode !== "count" && mode !== "clean") {
-    throw new Error(`mode must be count or clean; got ${JSON.stringify(input.mode)}`);
-  }
+  const mode = parseEnum(input.mode, "mode", ["count", "clean"], "count");
+  parseEnum(input.kind, "kind", ["tests", "files"], "tests");
+  parseEnum(input.runnerKind, "runner-kind", ["cargo", "pytest"], "");
   if (mode === "clean") {
     const removed = cleanStaleReports(input);
     core.info(`work-count: cleaned ${removed.length} stale report file(s)`);

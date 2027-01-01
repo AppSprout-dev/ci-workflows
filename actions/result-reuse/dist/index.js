@@ -11,7 +11,7 @@ const fs = __nccwpck_require__(24);
 const path = __nccwpck_require__(760);
 const core = __nccwpck_require__(536);
 const { errorMessage } = __nccwpck_require__(357);
-const { parseResultReuse } = __nccwpck_require__(844);
+const { parseEnum, parseResultReuse } = __nccwpck_require__(844);
 const { reportReuseLookup, scoreReuseMatch } = __nccwpck_require__(670);
 const {
   computeReuseKey,
@@ -111,7 +111,7 @@ async function verifyReport(workdir, jobId) {
 }
 
 async function run() {
-  const mode = core.getInput("mode") || "lookup";
+  const mode = parseEnum(core.getInput("mode"), "mode", ["lookup", "record", "verify"], "lookup");
   const workdir = core.getInput("working-directory") || ".";
   const jobId = core.getInput("job-id", { required: true });
   const reuseMode = parseResultReuse(core.getInput("reuse-mode") || "enforce");
@@ -313,6 +313,9 @@ if (require.main === require.cache[eval('__filename')]) {
     } catch {
       // The job still runs. A missing report cannot skip work.
     }
+    if (/must be /.test(errorMessage(err))) {
+      core.setFailed(errorMessage(err));
+    }
     core.info(`result-reuse: ran; ${errorMessage(err)}`);
   });
 }
@@ -398,6 +401,27 @@ function error(message) {
 }
 
 /**
+ * @param {string} name
+ * @param {unknown} value
+ */
+function saveState(name, value) {
+  const text = String(value);
+  process.env[`STATE_${name}`] = text;
+  if (process.env.GITHUB_STATE) {
+    appendFile("GITHUB_STATE", `${name}=${text}`);
+  }
+}
+
+/**
+ * @param {string} name
+ * @returns {string}
+ */
+function getState(name) {
+  const value = process.env[`STATE_${name}`];
+  return value == null ? "" : String(value);
+}
+
+/**
  * @param {string} message
  */
 function setFailed(message) {
@@ -441,7 +465,7 @@ const summary = {
   },
 };
 
-module.exports = { getInput, setOutput, setFailed, info, error, summary };
+module.exports = { getInput, setOutput, setFailed, info, error, saveState, getState, summary };
 
 
 /***/ },
@@ -1493,6 +1517,24 @@ function parseBoolean(raw, name, options) {
 
 /**
  * @param {unknown} raw
+ * @param {string} name
+ * @param {string[]} allowed
+ * @param {string} fallback
+ * @returns {string}
+ */
+function parseEnum(raw, name, allowed, fallback) {
+  const text = textOf(raw).trim();
+  if (!text) {
+    return fallback;
+  }
+  if (!allowed.includes(text)) {
+    throw new Error(`${name} must be ${allowed.join(", ")}; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
+/**
+ * @param {unknown} raw
  * @param {string} [name]
  * @returns {string}
  */
@@ -1565,6 +1607,24 @@ function parseRunsOn(raw, name) {
     }
   }
   return parsed.map((item) => String(item).trim());
+}
+
+/**
+ * @param {{ light?: boolean, lightRunsOn?: unknown, runsOn?: unknown, isPrivate?: boolean }} input
+ * @returns {string}
+ */
+function resolveJobRunsOn(input) {
+  const lightRunsOn = textOf(input.lightRunsOn).trim();
+  const runsOn = textOf(input.runsOn).trim();
+  if (input.light && lightRunsOn) {
+    parseRunsOn(lightRunsOn, "light-runs-on");
+    return lightRunsOn;
+  }
+  if (runsOn) {
+    parseRunsOn(runsOn, "runs-on");
+    return runsOn;
+  }
+  return input.isPrivate ? '["self-hosted"]' : '["ubuntu-latest"]';
 }
 
 /**
@@ -1735,9 +1795,11 @@ module.exports = {
   KNOWN_TOOLCHAINS,
   KNOWN_SHELLS,
   parseBoolean,
+  parseEnum,
   parseShell,
   parseToolchains,
   parseRunsOn,
+  resolveJobRunsOn,
   parseTrueFalse,
   parseNonNegativeInt,
   parsePositiveInt,

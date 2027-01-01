@@ -40,6 +40,10 @@ inputs:
     description: ci-workflows commit hashed into the key.
     required: false
     default: ""
+  extra-json:
+    description: Extra key material such as the test-selection fingerprint. Empty hashes the same empty object as result-reuse.
+    required: false
+    default: ""
 outputs:
   prediction:
     description: would-reuse or would-run.

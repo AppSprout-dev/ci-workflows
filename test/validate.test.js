@@ -53,6 +53,9 @@ describe("input validation", () => {
     assert.throws(() => parseRunsOn("[]"), /non-empty JSON array/);
     assert.throws(() => parseRunsOn('[""]'), /non-empty strings/);
     assert.throws(() => parseRunsOn("[1]"), /non-empty strings/);
+    assert.equal(parseRunsOn("", "light-runs-on"), null);
+    assert.deepEqual(parseRunsOn('["ubuntu-latest"]', "light-runs-on"), ["ubuntu-latest"]);
+    assert.throws(() => parseRunsOn("[]", "light-runs-on"), /light-runs-on must be a non-empty JSON array/);
   });
 
   it("accepts only true or false for path-decide flags", () => {

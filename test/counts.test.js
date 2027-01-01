@@ -119,6 +119,47 @@ describe("count readers", () => {
     assert.equal(counts.status, "no-report");
   });
 
+  it("sums cargo libtest summaries across binaries and counts a failed run", () => {
+    const counts = parseCargoCounts(fixture("cargo-failed.txt"));
+    assert.equal(counts.status, "counted");
+    assert.equal(counts.executed, 2);
+    assert.equal(counts.failed, 1);
+  });
+
+  it("reads cargo-nextest JUnit as executed tests", () => {
+    const counts = parseJunitCounts(fixture("nextest-pass.xml"));
+    assert.equal(counts.status, "counted");
+    assert.equal(counts.executed, 3);
+    assert.equal(counts.failed, 1);
+  });
+
+  it("treats a zero-test cargo-nextest JUnit file as counted zero work", () => {
+    const counts = parseJunitCounts(fixture("nextest-zero.xml"));
+    assert.equal(counts.status, "counted");
+    assert.equal(counts.executed, 0);
+  });
+
+  it("counts cargo runner output when JUnit is absent", () => {
+    const counts = readWorkCount({
+      job: "test",
+      junitPath: path.join(FIXTURES, "missing.xml"),
+      runnerOutputPath: path.join(FIXTURES, "cargo-pass.txt"),
+    });
+    assert.equal(counts.source, "runner-output");
+    assert.equal(counts.status, "counted");
+    assert.equal(counts.executed, 3);
+  });
+
+  it("prefers cargo-nextest JUnit over cargo libtest output", () => {
+    const counts = readWorkCount({
+      job: "test",
+      junitPath: path.join(FIXTURES, "nextest-pass.xml"),
+      runnerOutputPath: path.join(FIXTURES, "cargo-zero.txt"),
+    });
+    assert.equal(counts.source, "junit");
+    assert.equal(counts.executed, 3);
+  });
+
   it("treats pytest collecting nothing as zero executed", () => {
     const counts = parsePytestCounts(fixture("pytest-zero.txt"));
     assert.equal(counts.status, "counted");

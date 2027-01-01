@@ -15,6 +15,7 @@ const {
   configChanged,
   fileSha256,
 } = require("../lib/reuse");
+const { computeReuseKey } = require("../lib/result-reuse");
 
 /**
  * @param {string} dir
@@ -25,6 +26,7 @@ function git(dir, args) {
   if (result.status !== 0) {
     throw new Error(result.stderr || result.stdout);
   }
+  return result.stdout.trim();
 }
 
 /**
@@ -194,5 +196,72 @@ describe("shadow reuse", () => {
     });
     assert.equal(decision.prediction, "would-run");
     assert.equal(decision.skip, false);
+  });
+
+  it("computes the same key as result-reuse for the same inputs", () => {
+    const dir = repo();
+    const records = fs.mkdtempSync(path.join(os.tmpdir(), "shadow-eq-"));
+    const repository = "example/app";
+    const key = computeReuseKey({
+      jobId: "test",
+      command: "dotnet test",
+      inputs: ["src.cs"],
+      workdir: dir,
+      reuseConfigPath: ".ci/reuse.json",
+      workflowPath: ".github/workflows/fast-gate.yml",
+      ciWorkflowsSha: "abc",
+      extra: {},
+      repository,
+    });
+    writeRecord(records, {
+      key: key.key,
+      result: "success",
+      run_id: "42",
+      run_attempt: 1,
+      commit: "abc",
+      event: "push",
+      ref: "refs/heads/main",
+      created: "2026-12-31T00:00:00Z",
+      repository,
+    });
+    const shadowOut = path.join(dir, "shadow.out");
+    const reuseOut = path.join(dir, "reuse.out");
+    fs.writeFileSync(shadowOut, "");
+    fs.writeFileSync(reuseOut, "");
+    const env = {
+      ...process.env,
+      GITHUB_REPOSITORY: repository,
+      "INPUT_JOB-ID": "test",
+      INPUT_COMMAND: "dotnet test",
+      "INPUT_WORKING-DIRECTORY": dir,
+      "INPUT_BASE-SHA": git(dir, ["rev-parse", "HEAD"]),
+      "INPUT_CI-WORKFLOWS-SHA": "abc",
+      "INPUT_RECORD-DIR": records,
+      "INPUT_EXTRA-JSON": "{}",
+    };
+    const shadow = spawnSync(process.execPath, [path.resolve(__dirname, "..", "actions/shadow-reuse/src/index.js")], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...env, GITHUB_OUTPUT: shadowOut },
+    });
+    const reuse = spawnSync(process.execPath, [path.resolve(__dirname, "..", "actions/result-reuse/src/index.js")], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...env,
+        GITHUB_OUTPUT: reuseOut,
+        INPUT_MODE: "lookup",
+        "INPUT_REUSE-MODE": "enforce",
+      },
+    });
+    assert.equal(shadow.status, 0, shadow.stderr || shadow.stdout);
+    assert.equal(reuse.status, 0, reuse.stderr || reuse.stdout);
+    const shadowKey = ((fs.readFileSync(shadowOut, "utf8").match(/^key=(.*)$/m) || [])[1] || "").trim();
+    const reuseKey = ((fs.readFileSync(reuseOut, "utf8").match(/^key=(.*)$/m) || [])[1] || "").trim();
+    assert.equal(shadowKey, key.key);
+    assert.equal(reuseKey, key.key);
+    assert.match(fs.readFileSync(shadowOut, "utf8"), /prediction=would-reuse/);
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(records, { recursive: true, force: true });
   });
 });

@@ -18,3 +18,4 @@ jobs:
       catalog: .ci/plants/catalog.json
       runs-on: '["ubuntu-latest"]'
       timeout-minutes: 60
+      # Leave parallel unset. The default is one job, so this caller stays on one runner.

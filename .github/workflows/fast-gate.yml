@@ -12,6 +12,15 @@ on:
         required: false
         type: string
         default: ""
+      light-runs-on:
+        description: >
+          JSON array of runner labels for light jobs: change detection when
+          static-check is off, docs, lint with no toolchains, ci-gate, and
+          ci-summary. Empty falls back to runs-on. The intended light runner
+          is Linux ARM64. Heavy jobs never use this input.
+        required: false
+        type: string
+        default: ""
       force-full-ci-paths:
         description: JSON array of globs that force full CI when matched.
         required: false
@@ -136,8 +145,8 @@ on:
         default: .ci/test-select.json
       max-workers:
         description: >
-          Cap cargo -j / CARGO_BUILD_JOBS, RUST_TEST_THREADS, and pytest-xdist
-          auto workers. Empty leaves today's defaults unchanged.
+          Cap cargo -j / CARGO_BUILD_JOBS, RUST_TEST_THREADS, pytest-xdist auto
+          workers, and DOTNET_PROCESSOR_COUNT. Empty leaves today's defaults unchanged.
         required: false
         type: string
         default: ""
@@ -171,7 +180,7 @@ env:
 jobs:
   changes:
     name: changes
-    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON((inputs.static-check == 'off' && inputs.light-runs-on != '' && inputs.light-runs-on) || (inputs.runs-on != '' && inputs.runs-on) || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: ${{ fromJSON(inputs.static-check != 'off' && format('{0}', inputs.static-check-timeout-minutes) || '360') }}
     outputs:
       run_heavy: ${{ steps.decide.outputs.run_heavy }}
@@ -198,9 +207,11 @@ jobs:
           check-shell: "true"
           check-toolchains: "true"
           check-runs-on: "true"
+          check-light-runs-on: "true"
           shell: ${{ inputs.shell }}
           toolchains: ${{ inputs.toolchains }}
           runs-on: ${{ inputs.runs-on }}
+          light-runs-on: ${{ inputs.light-runs-on }}
           force-isolation: ${{ inputs.force-isolation }}
           check-static-check: "true"
           static-check: ${{ inputs.static-check }}
@@ -307,7 +318,7 @@ jobs:
   docs:
     name: docs
     needs: changes
-    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.light-runs-on != '' && inputs.light-runs-on || inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -359,7 +370,7 @@ jobs:
     name: lint
     needs: changes
     if: needs.changes.outputs.run_heavy == 'true' && inputs.lint-command != ''
-    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON((inputs.toolchains == '' && inputs.light-runs-on != '' && inputs.light-runs-on) || (inputs.runs-on != '' && inputs.runs-on) || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -406,6 +417,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          extra-json: "{}"
       - name: Lint
         if: inputs.shell != 'pwsh'
         shell: bash
@@ -523,6 +535,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          extra-json: ${{ inputs.test-select != 'off' && format('{{"mode":"{0}","args":"{1}"}}', steps.test_select.outputs.mode, steps.test_select.outputs.args) || '{}' }}
       - name: Look up a passing result
         id: reuse
         if: inputs.result-reuse != 'off'
@@ -547,16 +560,27 @@ jobs:
           job: test
           mode: clean
           junit-path: ${{ runner.temp }}/junit.xml
+          runner-output-path: ${{ runner.temp }}/runner-output.txt
           caller-path: ${{ runner.temp }}/caller-work-count.json
           output-path: ${{ runner.temp }}/work-count-test.json
       - name: Unit tests
-        if: inputs.shell != 'pwsh' && (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report') && (inputs.test-select == 'off' || inputs.test-select == 'report')
+        if: inputs.shell != 'pwsh' && inputs.zero-work-guard == 'off' && (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report') && (inputs.test-select == 'off' || inputs.test-select == 'report')
         shell: bash
         working-directory: ${{ inputs.working-directory }}
         env:
           CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
           CI_WORK_COUNT_PATH: ${{ runner.temp }}/caller-work-count.json
         run: ${{ inputs.test-command }}
+      - name: Unit tests
+        if: inputs.shell != 'pwsh' && inputs.zero-work-guard != 'off' && (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report') && (inputs.test-select == 'off' || inputs.test-select == 'report')
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
+          CI_WORK_COUNT_PATH: ${{ runner.temp }}/caller-work-count.json
+          CI_RUNNER_OUTPUT_PATH: ${{ runner.temp }}/runner-output.txt
+          TEST_COMMAND: ${{ inputs.test-command }}
+        run: bash "${GITHUB_WORKSPACE}/.ci-workflows/tools/capture-test-output.sh"
       - name: Unit tests with selection
         if: inputs.shell != 'pwsh' && steps.reuse.outputs.skip != 'true' && inputs.test-select == 'enforce'
         shell: bash
@@ -564,24 +588,36 @@ jobs:
         env:
           CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
           CI_WORK_COUNT_PATH: ${{ runner.temp }}/caller-work-count.json
+          CI_RUNNER_OUTPUT_PATH: ${{ inputs.zero-work-guard != 'off' && format('{0}/runner-output.txt', runner.temp) || '' }}
           TEST_COMMAND: ${{ inputs.test-command }}
           TEST_SELECT_MODE: ${{ steps.test_select.outputs.mode }}
           TEST_SELECT_ARGS: ${{ steps.test_select.outputs.args }}
         run: bash "${GITHUB_WORKSPACE}/.ci-workflows/tools/run-selected-tests.sh"
       - name: Unit tests (pwsh)
-        if: inputs.shell == 'pwsh' && (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report')
+        if: inputs.shell == 'pwsh' && inputs.zero-work-guard == 'off' && (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report')
         shell: pwsh
         working-directory: ${{ inputs.working-directory }}
         env:
           CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
           CI_WORK_COUNT_PATH: ${{ runner.temp }}/caller-work-count.json
         run: ${{ inputs.test-command }}
+      - name: Unit tests (pwsh)
+        if: inputs.shell == 'pwsh' && inputs.zero-work-guard != 'off' && (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report')
+        shell: pwsh
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
+          CI_WORK_COUNT_PATH: ${{ runner.temp }}/caller-work-count.json
+          CI_RUNNER_OUTPUT_PATH: ${{ runner.temp }}/runner-output.txt
+          TEST_COMMAND: ${{ inputs.test-command }}
+        run: pwsh -NoProfile -File "${GITHUB_WORKSPACE}/.ci-workflows/tools/capture-test-output.ps1"
       - name: Count work
         if: always() && inputs.zero-work-guard != 'off'
         uses: ./.ci-workflows/actions/work-count
         with:
           job: test
           junit-path: ${{ runner.temp }}/junit.xml
+          runner-output-path: ${{ runner.temp }}/runner-output.txt
           caller-path: ${{ runner.temp }}/caller-work-count.json
           output-path: ${{ runner.temp }}/work-count-test.json
       - name: Record a passing result
@@ -733,6 +769,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          extra-json: "{}"
       - name: Build
         if: inputs.shell != 'pwsh'
         shell: bash
@@ -820,6 +857,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          extra-json: "{}"
       - name: Clear stale test reports
         if: inputs.zero-work-guard != 'off'
         uses: ./.ci-workflows/actions/work-count
@@ -827,30 +865,52 @@ jobs:
           job: test-after-build
           mode: clean
           junit-path: ${{ runner.temp }}/junit.xml
+          runner-output-path: ${{ runner.temp }}/runner-output.txt
           caller-path: ${{ runner.temp }}/caller-work-count.json
           output-path: ${{ runner.temp }}/work-count-test-after-build.json
       - name: Unit tests
-        if: inputs.shell != 'pwsh'
+        if: inputs.shell != 'pwsh' && inputs.zero-work-guard == 'off'
         shell: bash
         working-directory: ${{ inputs.working-directory }}
         env:
           CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
           CI_WORK_COUNT_PATH: ${{ runner.temp }}/caller-work-count.json
         run: ${{ inputs.test-command }}
+      - name: Unit tests
+        if: inputs.shell != 'pwsh' && inputs.zero-work-guard != 'off'
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
+          CI_WORK_COUNT_PATH: ${{ runner.temp }}/caller-work-count.json
+          CI_RUNNER_OUTPUT_PATH: ${{ runner.temp }}/runner-output.txt
+          TEST_COMMAND: ${{ inputs.test-command }}
+        run: bash "${GITHUB_WORKSPACE}/.ci-workflows/tools/capture-test-output.sh"
       - name: Unit tests (pwsh)
-        if: inputs.shell == 'pwsh'
+        if: inputs.shell == 'pwsh' && inputs.zero-work-guard == 'off'
         shell: pwsh
         working-directory: ${{ inputs.working-directory }}
         env:
           CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
           CI_WORK_COUNT_PATH: ${{ runner.temp }}/caller-work-count.json
         run: ${{ inputs.test-command }}
+      - name: Unit tests (pwsh)
+        if: inputs.shell == 'pwsh' && inputs.zero-work-guard != 'off'
+        shell: pwsh
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          CI_JUNIT_PATH: ${{ runner.temp }}/junit.xml
+          CI_WORK_COUNT_PATH: ${{ runner.temp }}/caller-work-count.json
+          CI_RUNNER_OUTPUT_PATH: ${{ runner.temp }}/runner-output.txt
+          TEST_COMMAND: ${{ inputs.test-command }}
+        run: pwsh -NoProfile -File "${GITHUB_WORKSPACE}/.ci-workflows/tools/capture-test-output.ps1"
       - name: Count work
         if: always() && inputs.zero-work-guard != 'off'
         uses: ./.ci-workflows/actions/work-count
         with:
           job: test-after-build
           junit-path: ${{ runner.temp }}/junit.xml
+          runner-output-path: ${{ runner.temp }}/runner-output.txt
           caller-path: ${{ runner.temp }}/caller-work-count.json
           output-path: ${{ runner.temp }}/work-count-test-after-build.json
       - name: Upload JUnit XML
@@ -887,7 +947,7 @@ jobs:
     name: ci-gate
     if: always()
     needs: [changes, docs, lint, test, test-after-build, build]
-    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.light-runs-on != '' && inputs.light-runs-on || inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.zero-work-guard != 'off'
@@ -923,7 +983,7 @@ jobs:
     name: ci-summary
     if: always()
     needs: [changes, docs, lint, test, test-after-build, build, ci-gate]
-    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.light-runs-on != '' && inputs.light-runs-on || inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     steps:
       - name: Check out caller for the zero-work allow file
         if: inputs.zero-work-guard != 'off'

@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const core = require("../../../lib/action");
 const { errorMessage } = require("../../../lib/errors");
-const { parseResultReuse } = require("../../../lib/validate");
+const { parseEnum, parseResultReuse } = require("../../../lib/validate");
 const { reportReuseLookup, scoreReuseMatch } = require("../../../lib/report-mode");
 const {
   computeReuseKey,
@@ -104,7 +104,7 @@ async function verifyReport(workdir, jobId) {
 }
 
 async function run() {
-  const mode = core.getInput("mode") || "lookup";
+  const mode = parseEnum(core.getInput("mode"), "mode", ["lookup", "record", "verify"], "lookup");
   const workdir = core.getInput("working-directory") || ".";
   const jobId = core.getInput("job-id", { required: true });
   const reuseMode = parseResultReuse(core.getInput("reuse-mode") || "enforce");
@@ -305,6 +305,9 @@ if (require.main === module) {
       });
     } catch {
       // The job still runs. A missing report cannot skip work.
+    }
+    if (/must be /.test(errorMessage(err))) {
+      core.setFailed(errorMessage(err));
     }
     core.info(`result-reuse: ran; ${errorMessage(err)}`);
   });

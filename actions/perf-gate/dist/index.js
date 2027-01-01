@@ -317,6 +317,27 @@ function error(message) {
 }
 
 /**
+ * @param {string} name
+ * @param {unknown} value
+ */
+function saveState(name, value) {
+  const text = String(value);
+  process.env[`STATE_${name}`] = text;
+  if (process.env.GITHUB_STATE) {
+    appendFile("GITHUB_STATE", `${name}=${text}`);
+  }
+}
+
+/**
+ * @param {string} name
+ * @returns {string}
+ */
+function getState(name) {
+  const value = process.env[`STATE_${name}`];
+  return value == null ? "" : String(value);
+}
+
+/**
  * @param {string} message
  */
 function setFailed(message) {
@@ -360,7 +381,7 @@ const summary = {
   },
 };
 
-module.exports = { getInput, setOutput, setFailed, info, error, summary };
+module.exports = { getInput, setOutput, setFailed, info, error, saveState, getState, summary };
 
 
 /***/ },
@@ -428,6 +449,24 @@ function parseBoolean(raw, name, options) {
   throw new Error(
     `${name} must be true or false (aliases 1/yes/on and 0/no/off); got ${JSON.stringify(original)}`,
   );
+}
+
+/**
+ * @param {unknown} raw
+ * @param {string} name
+ * @param {string[]} allowed
+ * @param {string} fallback
+ * @returns {string}
+ */
+function parseEnum(raw, name, allowed, fallback) {
+  const text = textOf(raw).trim();
+  if (!text) {
+    return fallback;
+  }
+  if (!allowed.includes(text)) {
+    throw new Error(`${name} must be ${allowed.join(", ")}; got ${JSON.stringify(raw)}`);
+  }
+  return text;
 }
 
 /**
@@ -504,6 +543,24 @@ function parseRunsOn(raw, name) {
     }
   }
   return parsed.map((item) => String(item).trim());
+}
+
+/**
+ * @param {{ light?: boolean, lightRunsOn?: unknown, runsOn?: unknown, isPrivate?: boolean }} input
+ * @returns {string}
+ */
+function resolveJobRunsOn(input) {
+  const lightRunsOn = textOf(input.lightRunsOn).trim();
+  const runsOn = textOf(input.runsOn).trim();
+  if (input.light && lightRunsOn) {
+    parseRunsOn(lightRunsOn, "light-runs-on");
+    return lightRunsOn;
+  }
+  if (runsOn) {
+    parseRunsOn(runsOn, "runs-on");
+    return runsOn;
+  }
+  return input.isPrivate ? '["self-hosted"]' : '["ubuntu-latest"]';
 }
 
 /**
@@ -674,9 +731,11 @@ module.exports = {
   KNOWN_TOOLCHAINS,
   KNOWN_SHELLS,
   parseBoolean,
+  parseEnum,
   parseShell,
   parseToolchains,
   parseRunsOn,
+  resolveJobRunsOn,
   parseTrueFalse,
   parseNonNegativeInt,
   parsePositiveInt,

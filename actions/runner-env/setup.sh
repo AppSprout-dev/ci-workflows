@@ -47,7 +47,8 @@ apply_worker_cap() {
   append_env CARGO_BUILD_JOBS "${max_workers}"
   append_env RUST_TEST_THREADS "${max_workers}"
   append_env PYTEST_XDIST_AUTO_NUM_WORKERS "${max_workers}"
-  printf 'runner-env: max-workers=%s (CARGO_BUILD_JOBS, RUST_TEST_THREADS, PYTEST_XDIST_AUTO_NUM_WORKERS)\n' "${max_workers}"
+  append_env DOTNET_PROCESSOR_COUNT "${max_workers}"
+  printf 'runner-env: max-workers=%s (CARGO_BUILD_JOBS, RUST_TEST_THREADS, PYTEST_XDIST_AUTO_NUM_WORKERS, DOTNET_PROCESSOR_COUNT)\n' "${max_workers}"
 }
 
 is_fork_pr() {
@@ -310,6 +311,9 @@ append_env CI_RUNNER_CACHE_ROOT "${exported_cache_root}"
 append_env CI_CACHE_SLOT "${cache_slot}"
 append_env CI_CACHE_MAX_GB "${cache_max_gb}"
 append_env CI_LOCAL_CACHE "true"
+write_output cache_root "${exported_cache_root}"
+write_output cache_slot "${cache_slot}"
+write_output isolated "true"
 apply_worker_cap
 append_env CARGO_HOME "${CARGO_HOME}"
 append_env CARGO_TARGET_DIR "${CARGO_TARGET_DIR}"

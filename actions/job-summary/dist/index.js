@@ -78,6 +78,27 @@ function error(message) {
 }
 
 /**
+ * @param {string} name
+ * @param {unknown} value
+ */
+function saveState(name, value) {
+  const text = String(value);
+  process.env[`STATE_${name}`] = text;
+  if (process.env.GITHUB_STATE) {
+    appendFile("GITHUB_STATE", `${name}=${text}`);
+  }
+}
+
+/**
+ * @param {string} name
+ * @returns {string}
+ */
+function getState(name) {
+  const value = process.env[`STATE_${name}`];
+  return value == null ? "" : String(value);
+}
+
+/**
  * @param {string} message
  */
 function setFailed(message) {
@@ -121,7 +142,7 @@ const summary = {
   },
 };
 
-module.exports = { getInput, setOutput, setFailed, info, error, summary };
+module.exports = { getInput, setOutput, setFailed, info, error, saveState, getState, summary };
 
 
 /***/ },

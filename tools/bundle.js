@@ -22,6 +22,7 @@ const ACTIONS = [
   "work-count",
   "test-select",
   "result-reuse",
+  "runner-env",
 ];
 
 /**
@@ -42,11 +43,32 @@ async function buildOne(name, outDir) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, asset.source);
   }
+  const postEntry = path.join(ROOT, "actions", name, "src", "post.js");
+  if (fs.existsSync(postEntry)) {
+    const post = await ncc(postEntry, {
+      minify: false,
+      sourceMap: false,
+      quiet: true,
+    });
+    fs.writeFileSync(path.join(outDir, "post.js"), post.code);
+    for (const [assetName, asset] of Object.entries(post.assets || {})) {
+      const dest = path.join(outDir, assetName);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, asset.source);
+    }
+  }
   if (name === "test-select") {
     fs.copyFileSync(path.join(ROOT, "lib", "pytest_imports.py"), path.join(outDir, "pytest_imports.py"));
     const duplicate = path.join(outDir, "pytest_imports1.py");
     if (fs.existsSync(duplicate)) {
       fs.rmSync(duplicate);
+    }
+  }
+  if (name === "runner-env") {
+    for (const rel of listFiles(outDir)) {
+      if (rel !== "index.js" && rel !== "post.js") {
+        fs.rmSync(path.join(outDir, rel), { force: true });
+      }
     }
   }
 }

@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { parseCatalog, makeScratchCopy, applyChange, runPlantedFailures, listPlantIds, runGate, gateInvocation } = require("../lib/plants");
+const { parseCatalog, makeScratchCopy, applyChange, runPlantedFailures, listPlantIds, runGate, gateInvocation, MATRIX_JOB_CAP } = require("../lib/plants");
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "plants-"));
@@ -90,6 +90,49 @@ describe("plant catalog", () => {
     makeScratchCopy(repo, copy);
     const remotes = spawnSync("git", ["remote"], { cwd: copy, encoding: "utf8" });
     assert.equal(remotes.stdout.trim(), "");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("restores history and tags before cloning a shallow tagless checkout", () => {
+    const root = tempDir();
+    const upstream = path.join(root, "upstream");
+    initRepo(upstream);
+    const earlier = spawnSync("git", ["rev-parse", "HEAD"], { cwd: upstream, encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(path.join(upstream, "later.txt"), "later\n");
+    spawnSync("git", ["add", "later.txt"], { cwd: upstream });
+    spawnSync("git", ["commit", "-m", "later"], { cwd: upstream });
+    spawnSync("git", ["tag", "history-marker"], { cwd: upstream });
+    const shallow = path.join(root, "shallow");
+    const cloned = spawnSync(
+      "git",
+      ["clone", "--depth", "1", "--no-tags", `file://${upstream}`, shallow],
+      { encoding: "utf8" },
+    );
+    assert.equal(cloned.status, 0, cloned.stderr || cloned.stdout);
+    assert.equal(
+      spawnSync("git", ["rev-parse", "--is-shallow-repository"], { cwd: shallow, encoding: "utf8" }).stdout.trim(),
+      "true",
+    );
+    assert.equal(spawnSync("git", ["tag"], { cwd: shallow, encoding: "utf8" }).stdout.trim(), "");
+    assert.notEqual(
+      spawnSync("git", ["cat-file", "-t", earlier], { cwd: shallow, encoding: "utf8" }).status,
+      0,
+    );
+    const copy = path.join(root, "copy");
+    makeScratchCopy(shallow, copy);
+    assert.equal(
+      spawnSync("git", ["rev-parse", "--is-shallow-repository"], { cwd: copy, encoding: "utf8" }).stdout.trim(),
+      "false",
+    );
+    assert.equal(
+      spawnSync("git", ["cat-file", "-t", earlier], { cwd: copy, encoding: "utf8" }).stdout.trim(),
+      "commit",
+    );
+    assert.equal(
+      spawnSync("git", ["rev-parse", "--verify", "history-marker^{commit}"], { cwd: copy, encoding: "utf8" }).status,
+      0,
+    );
+    assert.equal(spawnSync("git", ["remote"], { cwd: copy, encoding: "utf8" }).stdout.trim(), "");
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -235,6 +278,53 @@ describe("plant catalog", () => {
     spawnSync("git", ["add", "catalog.json"], { cwd: repo });
     spawnSync("git", ["commit", "-m", "catalog"], { cwd: repo });
     assert.deepEqual(listPlantIds(catalog), ["create-fail"]);
+    assert.throws(
+      () =>
+        parseCatalog({
+          format_version: 1,
+          gate: { command: "true" },
+          plants: [
+            {
+              id: "../escape",
+              what: "bad id",
+              change: { type: "write", file: "fail", contents: "1\n" },
+              expect: { gate: "red", signal: { message_contains: "fail" } },
+            },
+          ],
+        }),
+      /id must be 1-64 characters from \[A-Za-z0-9._-\]/,
+    );
+    assert.throws(
+      () =>
+        parseCatalog({
+          format_version: 1,
+          gate: { command: "true" },
+          plants: [
+            {
+              id: "a".repeat(65),
+              what: "long id",
+              change: { type: "write", file: "fail", contents: "1\n" },
+              expect: { gate: "red", signal: { message_contains: "fail" } },
+            },
+          ],
+        }),
+      /id must be 1-64 characters from \[A-Za-z0-9._-\]/,
+    );
+    const tooMany = path.join(root, "too-many.json");
+    fs.writeFileSync(
+      tooMany,
+      JSON.stringify({
+        format_version: 1,
+        gate: { command: "true" },
+        plants: Array.from({ length: MATRIX_JOB_CAP + 1 }, (_, index) => ({
+          id: `plant-${index}`,
+          what: "cap",
+          change: { type: "write", file: "fail", contents: "1\n" },
+          expect: { gate: "red", signal: { message_contains: "fail" } },
+        })),
+      }),
+    );
+    assert.throws(() => listPlantIds(tooMany), /matrix cap is 256/);
     const control = runPlantedFailures({
       repo,
       catalogPath: catalog,

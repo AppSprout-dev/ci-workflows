@@ -21,6 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
@@ -28,17 +30,17 @@ jobs:
       - name: Install actionlint and shellcheck
         run: |
           set -euo pipefail
-          if ! command -v shellcheck >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y shellcheck
-          fi
-          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
-            | tar -xz actionlint
+          machine="$(uname -m)"
+          actionlint_url="$(node tools/linux-release-url.js actionlint "$machine")"
+          shellcheck_url="$(node tools/linux-release-url.js shellcheck "$machine")"
+          curl -fsSL "$actionlint_url" | tar -xz actionlint
           sudo mv actionlint /usr/local/bin/actionlint
+          curl -fsSL "$shellcheck_url" | tar -xJ
+          sudo mv "shellcheck-v0.10.0/shellcheck" /usr/local/bin/shellcheck
       - name: actionlint
         run: actionlint -color
       - name: shellcheck
-        run: shellcheck -x actions/runner-env/setup.sh actions/runner-env/local-cache.sh actions/runner-env/release-cache.sh test/runner-env.sh test/runner-env-rustup-proxies.sh test/runner-env-dotnet-guards.sh tools/run-selected-tests.sh
+        run: shellcheck -x actions/runner-env/setup.sh actions/runner-env/local-cache.sh actions/runner-env/release-cache.sh test/runner-env.sh test/runner-env-rustup-proxies.sh test/runner-env-dotnet-guards.sh tools/run-selected-tests.sh tools/capture-test-output.sh
       - name: Install PowerShell and PSScriptAnalyzer
         run: |
           set -euo pipefail
@@ -95,6 +97,7 @@ jobs:
               'actions/runner-env/setup.ps1',
               'actions/runner-env/local-cache.ps1',
               'actions/runner-env/release-cache.ps1',
+              'tools/capture-test-output.ps1',
               'test/runner-env.ps1',
               'test/runner-env-windows-powershell.ps1',
               'test/runner-env-keep-dotnet.ps1',
@@ -892,6 +895,7 @@ jobs:
       catalog: plants/catalog.json
       runs-on: '["ubuntu-latest"]'
       timeout-minutes: 60
+      parallel: true
 
   v04-fail-closed-self-test:
     name: v04-fail-closed-self-test
