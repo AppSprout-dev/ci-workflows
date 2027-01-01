@@ -164,9 +164,9 @@ describe("enum inputs fail closed", () => {
 
 describe("v0 moves forward only", () => {
   it("allows a higher or equal release and refuses a lower one", () => {
-    assert.deepEqual(assertForwardMove("v0.4.2", "v0.4.3"), { from: "v0.4.2", to: "v0.4.3" });
-    assert.deepEqual(assertForwardMove("v0.4.3", "v0.4.3"), { from: "v0.4.3", to: "v0.4.3" });
-    assert.throws(() => assertForwardMove("v0.4.3", "v0.4.2"), /refusing to move v0 from v0.4.3 to lower release v0.4.2/);
+    assert.deepEqual(assertForwardMove("v0.4.3", "v0.4.4"), { from: "v0.4.3", to: "v0.4.4" });
+    assert.deepEqual(assertForwardMove("v0.4.4", "v0.4.4"), { from: "v0.4.4", to: "v0.4.4" });
+    assert.throws(() => assertForwardMove("v0.4.4", "v0.4.3"), /refusing to move v0 from v0.4.4 to lower release v0.4.3/);
     const refused = spawnSync(process.execPath, [path.join(ROOT, "tools/move-v0.js"), "v0.4.1"], {
       encoding: "utf8",
       env: { ...process.env, CURRENT_V0_RELEASE: "v0.4.2" },

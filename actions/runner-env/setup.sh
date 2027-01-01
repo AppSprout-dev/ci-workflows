@@ -179,14 +179,12 @@ else
 fi
 cache_root="${base_cache_root}/${runner_key}"
 mkdir -p "${cache_root}"
-lock_file="${cache_root}/.setup.lock"
-exec 9>"${lock_file}"
-if command -v flock >/dev/null 2>&1; then
-  flock -x 9
-fi
-
 # shellcheck source=actions/runner-env/local-cache.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/local-cache.sh"
+lock_file="${cache_root}/.setup.lock"
+exec 9>"${lock_file}"
+arm_cache_lock_traps
+wait_for_setup_lock 9
 
 fork_scratch=""
 cache_slot=""

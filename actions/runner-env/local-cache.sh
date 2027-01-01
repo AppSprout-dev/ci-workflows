@@ -11,13 +11,130 @@ cache_bytes() {
   du -sb "${root}" 2>/dev/null | awk '{print $1}'
 }
 
+CACHE_CLAIM_HOLDER_PIDS=""
+CACHE_TRIM_TMP=""
+
+setup_lock_timeout_sec() {
+  local raw="${CI_SETUP_LOCK_TIMEOUT_SEC:-7200}"
+  if [[ "${raw}" =~ ^[1-9][0-9]*$ ]]; then
+    printf '%s' "${raw}"
+    return 0
+  fi
+  printf '7200'
+}
+
+setup_lock_log_sec() {
+  local raw="${CI_SETUP_LOCK_LOG_SEC:-15}"
+  if [[ "${raw}" =~ ^[1-9][0-9]*$ ]]; then
+    printf '%s' "${raw}"
+    return 0
+  fi
+  printf '15'
+}
+
+# Wait for an exclusive flock. Logs while waiting. Timeout fails; never
+# returns success without the lock when flock is available.
+wait_for_setup_lock() {
+  local fd="$1"
+  local timeout log_every start now last_log
+  if ! command -v flock >/dev/null 2>&1; then
+    return 0
+  fi
+  if flock -n "${fd}"; then
+    return 0
+  fi
+  timeout="$(setup_lock_timeout_sec)"
+  log_every="$(setup_lock_log_sec)"
+  printf 'runner-env: waiting for setup lock\n'
+  start="$(date +%s)"
+  last_log="${start}"
+  while true; do
+    if flock -w 1 -x "${fd}"; then
+      return 0
+    fi
+    now="$(date +%s)"
+    if [ $((now - start)) -ge "${timeout}" ]; then
+      echo "runner-env: timed out after ${timeout}s waiting for setup lock" >&2
+      return 1
+    fi
+    if [ $((now - last_log)) -ge "${log_every}" ]; then
+      printf 'runner-env: still waiting for setup lock (%ss)\n' "$((now - start))"
+      last_log="${now}"
+    fi
+  done
+}
+
 lock_cache_root() {
   local cache_root="$1"
   mkdir -p "${cache_root}"
   exec 8>"${cache_root}/.setup.lock"
-  if command -v flock >/dev/null 2>&1; then
-    flock -x 8
+  wait_for_setup_lock 8
+}
+
+list_child_pids() {
+  local parent="$1"
+  local proc ppid
+  if command -v pgrep >/dev/null 2>&1; then
+    pgrep -P "${parent}" || true
+    return 0
   fi
+  for proc in /proc/[0-9]*; do
+    [ -r "${proc}/status" ] || continue
+    ppid="$(awk '/^PPid:/ { print $2 }' "${proc}/status" 2>/dev/null || true)"
+    if [ "${ppid}" = "${parent}" ]; then
+      printf '%s\n' "${proc#/proc/}"
+    fi
+  done
+}
+
+is_claim_holder_pid() {
+  local pid="$1"
+  local holder
+  for holder in ${CACHE_CLAIM_HOLDER_PIDS}; do
+    if [ "${holder}" = "${pid}" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+kill_pid_tree() {
+  local pid="$1"
+  local child
+  if [ -z "${pid}" ] || [ "${pid}" -le 1 ] 2>/dev/null; then
+    return 0
+  fi
+  for child in $(list_child_pids "${pid}"); do
+    kill_pid_tree "${child}"
+  done
+  kill "${pid}" 2>/dev/null || true
+}
+
+# Stop cleanup children so they cannot keep .setup.lock after cancel/exit.
+# Claim holders stay alive so a slot remains claimed until the post step.
+kill_cleanup_children() {
+  local child
+  for child in $(list_child_pids "$$"); do
+    if is_claim_holder_pid "${child}"; then
+      continue
+    fi
+    kill_pid_tree "${child}"
+  done
+  if [ -n "${CACHE_TRIM_TMP}" ]; then
+    # shellcheck disable=SC2086
+    rm -f ${CACHE_TRIM_TMP} 2>/dev/null || true
+    CACHE_TRIM_TMP=""
+  fi
+}
+
+release_setup_lock_fds() {
+  exec 8>&- 2>/dev/null || true
+  exec 9>&- 2>/dev/null || true
+}
+
+arm_cache_lock_traps() {
+  trap 'kill_cleanup_children; release_setup_lock_fds' EXIT
+  trap 'kill_cleanup_children; release_setup_lock_fds; exit 1' INT TERM
 }
 
 process_start_id() {
@@ -128,6 +245,7 @@ start_claim_holder() {
   ) >/dev/null 2>&1 &
   holder_pid="$!"
   printf '%s\n' "${holder_pid}" > "${claim}/holder"
+  CACHE_CLAIM_HOLDER_PIDS="${CACHE_CLAIM_HOLDER_PIDS} ${holder_pid}"
   disown "${holder_pid}" 2>/dev/null || true
   printf '%s' "${holder_pid}"
 }
@@ -342,19 +460,68 @@ trim_dir_to_budget() {
   if [ ! -d "${dir}" ]; then
     return 0
   fi
-  local size
+  local size remaining rec rest ino sz mt fpath listing sorted
   size="$(cache_bytes "${dir}")"
   if [ "${size}" -le "${budget}" ]; then
     return 0
   fi
-  # Drop oldest files first. Keep directories so later jobs can refill them.
-  find "${dir}" -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | awk '{print $2}' | while read -r file; do
-    size="$(cache_bytes "${dir}")"
-    if [ "${size}" -le "${budget}" ]; then
+  # One metadata pass. Track remaining size in memory, counting each inode
+  # once the way du does. Delete oldest first, then one final size check.
+  listing="$(mktemp)"
+  sorted="$(mktemp)"
+  CACHE_TRIM_TMP="${listing} ${sorted}"
+  find "${dir}" -type f -printf '%i\037%s\037%T@\037%p\0' > "${listing}" 2>/dev/null || true
+  declare -A inode_bytes=()
+  declare -A inode_left=()
+  remaining=0
+  while IFS= read -r -d '' rec || [ -n "${rec}" ]; do
+    [ -n "${rec}" ] || continue
+    ino="${rec%%$'\037'*}"
+    rest="${rec#*$'\037'}"
+    sz="${rest%%$'\037'*}"
+    rest="${rest#*$'\037'}"
+    mt="${rest%%$'\037'*}"
+    fpath="${rest#*$'\037'}"
+    : "${mt}"
+    if [ -z "${ino}" ] || [ -z "${sz}" ] || [ -z "${fpath}" ]; then
+      continue
+    fi
+    if [ -z "${inode_left[$ino]+x}" ]; then
+      inode_bytes[$ino]="${sz}"
+      inode_left[$ino]=1
+      remaining=$((remaining + sz))
+    else
+      inode_left[$ino]=$((inode_left[$ino] + 1))
+    fi
+  done < "${listing}"
+  sort -z -n -t $'\037' -k3,3 "${listing}" > "${sorted}" || true
+  while IFS= read -r -d '' rec || [ -n "${rec}" ]; do
+    if [ "${remaining}" -le "${budget}" ]; then
       break
     fi
-    rm -f "${file}"
-  done
+    [ -n "${rec}" ] || continue
+    ino="${rec%%$'\037'*}"
+    rest="${rec#*$'\037'}"
+    sz="${rest%%$'\037'*}"
+    rest="${rest#*$'\037'}"
+    mt="${rest%%$'\037'*}"
+    fpath="${rest#*$'\037'}"
+    : "${sz}" "${mt}"
+    [ -n "${fpath}" ] || continue
+    rm -f "${fpath}"
+    if [ -n "${inode_left[$ino]+x}" ] && [ "${inode_left[$ino]}" -gt 0 ]; then
+      inode_left[$ino]=$((inode_left[$ino] - 1))
+      if [ "${inode_left[$ino]}" -le 0 ]; then
+        remaining=$((remaining - inode_bytes[$ino]))
+      fi
+    fi
+  done < "${sorted}"
+  rm -f "${listing}" "${sorted}"
+  CACHE_TRIM_TMP=""
+  size="$(cache_bytes "${dir}")"
+  if [ "${size}" -gt "${budget}" ]; then
+    printf 'local-cache: trim dir=%s size=%s budget=%s\n' "${dir}" "${size}" "${budget}"
+  fi
 }
 
 maintain_local_cache() {
@@ -410,6 +577,7 @@ maintain_local_cache() {
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   set -euo pipefail
+  arm_cache_lock_traps
   cmd="${1:-}"
   case "${cmd}" in
     maintain)

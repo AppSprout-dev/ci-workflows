@@ -159,7 +159,7 @@ function currentV0Release(cwd = process.cwd()) {
 function main() {
   const next = process.argv[2];
   if (!next) {
-    throw new Error("usage: node tools/move-v0.js v0.4.3");
+    throw new Error("usage: node tools/move-v0.js v0.4.4");
   }
   const current = process.env.CURRENT_V0_RELEASE || currentV0Release();
   const move = assertForwardMove(current, next);

@@ -12,6 +12,7 @@ const { evaluate } = require("../actions/ci-gate/src/index");
 
 const ROOT = path.resolve(__dirname, "..");
 const RELEASES = [
+  { name: "v0.4.3", sha: "955617a5f83ed980b78c052a7e50e01f674e9d21" },
   { name: "v0.4.2", sha: "ab79f34f38277e1da71f154fd0e32462a5b68d64" },
   { name: "v0.4.1", sha: "c3feff2ed7bdd75cb8e94c74b441160421e5886b" },
 ];
@@ -342,7 +343,7 @@ describe("cross-version artifacts", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("lets a v0.4.3 post step release a slot claimed by v0.4.2 setup", () => {
+  it("lets a v0.4.4 post step release a slot claimed by v0.4.3 setup", () => {
     const prev = extractRelease(RELEASES[0]);
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "cross-slot-"));
     const cache = path.join(work, "cache");
@@ -384,7 +385,7 @@ describe("cross-version artifacts", () => {
     fs.rmSync(work, { recursive: true, force: true });
   });
 
-  it("counts cargo output on this release and still reads a v0.4.2 JUnit work-count", () => {
+  it("counts cargo output on this release and still reads a v0.4.3 JUnit work-count", () => {
     const prev = extractRelease(RELEASES[0]);
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "cross-cargo-"));
     const cargoOut = path.join(work, "cargo.txt");

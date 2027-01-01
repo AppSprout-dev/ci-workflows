@@ -195,6 +195,14 @@ if (-not (Test-Path -LiteralPath $cacheRoot)) {
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $here 'local-cache.ps1')
 $script:SetupLock = Enter-CacheLock -CacheRoot $cacheRoot
+trap {
+    Stop-CacheCleanupChildren
+    if ($null -ne $script:SetupLock) {
+        $script:SetupLock.Dispose()
+        $script:SetupLock = $null
+    }
+    break
+}
 
 $forkScratch = ''
 $cacheSlot = ''
