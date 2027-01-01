@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fleet board sync labels only assert. A trigger label sets the escalate field to Yes. That field is set to No only when an `unlabeled` event removes a trigger label and none remain, or when this run newly adds the item. An `owner:` label sets Owner. Owner is cleared only when an `unlabeled` event removes the last `owner:` label. Other events leave board-set Needs Human and Owner values unchanged. Workstream is still set only, never cleared. Status is never written. The removed label is read from `payload.label.name`, and dry runs accept `--removed-label`.
+
 ## 0.4.4
 
 Keep cache trim inside the size budget without holding the setup lock for tens of minutes, and fail closed if that lock cannot be taken.

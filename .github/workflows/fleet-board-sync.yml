@@ -95,3 +95,4 @@ jobs:
           workstream-map: ${{ inputs.workstream-map }}
           dry-run: ${{ inputs.dry-run }}
           event-action: ${{ github.event.action }}
+          removed-label: ${{ github.event.label.name }}
