@@ -1,0 +1,1 @@
+Planted pytest fixture for report mode. A pkg_a change selects tests/test_a.py. A failure planted in tests/test_b.py is outside that selection and must be surfaced as would-have-missed while report mode still runs the full suite.

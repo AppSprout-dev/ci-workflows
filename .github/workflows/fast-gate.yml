@@ -115,12 +115,12 @@ on:
         type: string
         default: off
       test-select:
-        description: off or enforce. Default off keeps the full test command on every run.
+        description: off, report, or enforce. Default off keeps the full test command on every run. Report records the enforce selection and still runs the full suite.
         required: false
         type: string
         default: off
       result-reuse:
-        description: off or enforce. Default off never skips a job from a prior result.
+        description: off, report, or enforce. Default off never skips a job from a prior result. Report records would-reuse and still runs the job.
         required: false
         type: string
         default: off
@@ -501,6 +501,7 @@ jobs:
           integration-branch: ${{ inputs.integration-branch }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           refresh-map: "false"
+          select-mode: ${{ inputs.test-select }}
       - name: Shadow reuse prediction
         if: inputs.shadow-reuse == true
         uses: ./.ci-workflows/actions/shadow-reuse
@@ -516,6 +517,7 @@ jobs:
         uses: ./.ci-workflows/actions/result-reuse
         with:
           mode: lookup
+          reuse-mode: ${{ inputs.result-reuse }}
           job-id: test
           command: ${{ inputs.test-command }}
           working-directory: ${{ inputs.working-directory }}
@@ -527,7 +529,7 @@ jobs:
         env:
           CI_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
       - name: Clear stale test reports
-        if: inputs.zero-work-guard != 'off' && steps.reuse.outputs.skip != 'true'
+        if: inputs.zero-work-guard != 'off' && (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report')
         uses: ./.ci-workflows/actions/work-count
         with:
           job: test
@@ -536,7 +538,7 @@ jobs:
           caller-path: ${{ runner.temp }}/caller-work-count.json
           output-path: ${{ runner.temp }}/work-count-test.json
       - name: Unit tests
-        if: inputs.shell != 'pwsh' && steps.reuse.outputs.skip != 'true' && inputs.test-select == 'off'
+        if: inputs.shell != 'pwsh' && (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report') && (inputs.test-select == 'off' || inputs.test-select == 'report')
         shell: bash
         working-directory: ${{ inputs.working-directory }}
         env:
@@ -544,7 +546,7 @@ jobs:
           CI_WORK_COUNT_PATH: ${{ runner.temp }}/caller-work-count.json
         run: ${{ inputs.test-command }}
       - name: Unit tests with selection
-        if: inputs.shell != 'pwsh' && steps.reuse.outputs.skip != 'true' && inputs.test-select != 'off'
+        if: inputs.shell != 'pwsh' && steps.reuse.outputs.skip != 'true' && inputs.test-select == 'enforce'
         shell: bash
         working-directory: ${{ inputs.working-directory }}
         env:
@@ -555,7 +557,7 @@ jobs:
           TEST_SELECT_ARGS: ${{ steps.test_select.outputs.args }}
         run: bash "${GITHUB_WORKSPACE}/.ci-workflows/tools/run-selected-tests.sh"
       - name: Unit tests (pwsh)
-        if: inputs.shell == 'pwsh' && steps.reuse.outputs.skip != 'true'
+        if: inputs.shell == 'pwsh' && (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report')
         shell: pwsh
         working-directory: ${{ inputs.working-directory }}
         env:
@@ -571,10 +573,11 @@ jobs:
           caller-path: ${{ runner.temp }}/caller-work-count.json
           output-path: ${{ runner.temp }}/work-count-test.json
       - name: Record a passing result
-        if: success() && inputs.result-reuse != 'off' && steps.reuse.outputs.skip != 'true'
+        if: success() && inputs.result-reuse != 'off' && (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report')
         uses: ./.ci-workflows/actions/result-reuse
         with:
           mode: record
+          reuse-mode: ${{ inputs.result-reuse }}
           job-id: test
           command: ${{ inputs.test-command }}
           working-directory: ${{ inputs.working-directory }}
@@ -585,6 +588,23 @@ jobs:
           work-count-path: ${{ runner.temp }}/work-count-test.json
         env:
           CI_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
+      - name: Score report-mode selection against the full suite
+        if: always() && inputs.test-select == 'report'
+        uses: ./.ci-workflows/actions/test-select
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          phase: score
+          select-mode: report
+          junit-path: ${{ runner.temp }}/junit.xml
+      - name: Score report-mode reuse against the real result
+        if: always() && inputs.result-reuse == 'report'
+        uses: ./.ci-workflows/actions/result-reuse
+        with:
+          mode: verify
+          reuse-mode: report
+          job-id: test
+          working-directory: ${{ inputs.working-directory }}
+          job-result: ${{ job.status }}
       - name: Refresh the selection map after a full suite
         if: success() && inputs.test-select != 'off' && steps.test_select.outputs.mode == 'full' && github.event_name != 'pull_request'
         uses: ./.ci-workflows/actions/test-select

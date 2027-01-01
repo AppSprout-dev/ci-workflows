@@ -458,6 +458,33 @@ async function run() {
   } else {
     summaryWriter.addRaw("No failed jobs.\n");
   }
+  const selection = summary.test_selection && typeof summary.test_selection === "object" ? summary.test_selection : null;
+  const reuse = summary.result_reuse && typeof summary.result_reuse === "object" ? summary.result_reuse : null;
+  /** @type {string[]} */
+  const reportLines = [];
+  if (selection && selection.select_mode === "report") {
+    const missed =
+      selection.would_have_missed == null
+        ? `unknown (${selection.junit_status || "no JUnit"})`
+        : selection.would_have_missed
+          ? `yes: ${Array.isArray(selection.missed_tests) ? selection.missed_tests.join(", ") : ""}`
+          : "no";
+    reportLines.push(`test-select report ran the full suite; would-have-missed: ${missed}`);
+  }
+  if (reuse && reuse.reuse_mode === "report") {
+    const correct =
+      reuse.reuse_would_have_been_correct == null
+        ? "not applicable"
+        : reuse.reuse_would_have_been_correct
+          ? "yes"
+          : "no";
+    reportLines.push(
+      `result-reuse report ran the job; would-reuse: ${reuse.would_reuse ? "yes" : "no"}; source run: ${reuse.reused_from_run || "none"}; reuse would have been correct: ${correct}`,
+    );
+  }
+  if (reportLines.length) {
+    summaryWriter.addHeading("Report mode", 3).addList(reportLines);
+  }
   await summaryWriter.write();
 }
 

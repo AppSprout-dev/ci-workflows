@@ -1133,7 +1133,38 @@ function parseJunit(xml) {
   return failures;
 }
 
-module.exports = { parseJunit, parseJunitCounts, suiteName, stripBom };
+/**
+ * Failed JUnit cases with the attributes needed to match a selection.
+ *
+ * @param {unknown} xml
+ * @returns {{ test_id: string | null, classname: string, name: string, file: string }[]}
+ */
+function parseJunitFailedCases(xml) {
+  /** @type {{ test_id: string | null, classname: string, name: string, file: string }[]} */
+  const failures = [];
+  const text = stripBom(xml);
+  const caseRe = /<testcase\b([^>]*)\/>|<testcase\b([^>]*)>([\s\S]*?)<\/testcase>/gi;
+  let match;
+  while ((match = caseRe.exec(text))) {
+    const attrs = match[1] || match[2] || "";
+    const body = match[3] || "";
+    if (!/<(failure|error)\b/i.test(body)) {
+      continue;
+    }
+    const classname = attr(attrs, "classname");
+    const name = attr(attrs, "name");
+    const testId = classname && name ? `${classname}::${name}` : name || classname;
+    failures.push({
+      test_id: testId || null,
+      classname,
+      name,
+      file: attr(attrs, "file"),
+    });
+  }
+  return failures;
+}
+
+module.exports = { parseJunit, parseJunitCounts, parseJunitFailedCases, suiteName, stripBom };
 
 
 /***/ },
@@ -1588,8 +1619,8 @@ function parseZeroWorkGuard(raw) {
  */
 function parseTestSelect(raw) {
   const text = textOf(raw).trim() || "off";
-  if (text !== "off" && text !== "enforce") {
-    throw new Error(`test-select must be off or enforce; got ${JSON.stringify(raw)}`);
+  if (text !== "off" && text !== "enforce" && text !== "report") {
+    throw new Error(`test-select must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -1600,8 +1631,8 @@ function parseTestSelect(raw) {
  */
 function parseResultReuse(raw) {
   const text = textOf(raw).trim() || "off";
-  if (text !== "off" && text !== "enforce") {
-    throw new Error(`result-reuse must be off or enforce; got ${JSON.stringify(raw)}`);
+  if (text !== "off" && text !== "enforce" && text !== "report") {
+    throw new Error(`result-reuse must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }

@@ -4,6 +4,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const core = require("../../../lib/action");
 const { errorMessage } = require("../../../lib/errors");
+const { parseResultReuse } = require("../../../lib/validate");
+const { reportReuseLookup, scoreReuseMatch } = require("../../../lib/report-mode");
 const {
   computeReuseKey,
   reuseDecision,
@@ -30,6 +32,23 @@ function readReuseConfig(filePath) {
 
 /**
  * @param {string} workdir
+ * @returns {Record<string, unknown>}
+ */
+function readExistingReport(workdir) {
+  const outputPath = path.resolve(workdir, "result-reuse.json");
+  if (!fs.existsSync(outputPath)) {
+    return {};
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(outputPath, "utf8"));
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * @param {string} workdir
  * @param {Record<string, unknown>} report
  */
 function writeReport(workdir, report) {
@@ -37,10 +56,62 @@ function writeReport(workdir, report) {
   fs.writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
 }
 
+/**
+ * @param {string} workdir
+ * @param {string} jobId
+ */
+async function verifyReport(workdir, jobId) {
+  const existing = readExistingReport(workdir);
+  const scored = scoreReuseMatch({
+    would_reuse: Boolean(existing.would_reuse),
+    real_result: core.getInput("job-result") || process.env.CI_JOB_RESULT || "",
+  });
+  const report = {
+    ...existing,
+    job: jobId || existing.job || "",
+    reuse_mode: "report",
+    skip: false,
+    outcome: "ran",
+    real_result: scored.real_result,
+    reuse_would_have_been_correct: scored.reuse_would_have_been_correct,
+  };
+  writeReport(workdir, report);
+  core.setOutput("skip", "false");
+  core.setOutput("outcome", "ran");
+  core.setOutput(
+    "reuse-correct",
+    scored.reuse_would_have_been_correct == null ? "" : String(scored.reuse_would_have_been_correct),
+  );
+  const matchLabel =
+    scored.reuse_would_have_been_correct == null
+      ? "not applicable"
+      : scored.reuse_would_have_been_correct
+        ? "yes"
+        : "no";
+  core.info(`result-reuse: report; real result ${scored.real_result}; reuse would have been correct: ${matchLabel}`);
+  await core.summary
+    .addHeading("result-reuse report", 2)
+    .addList([
+      `job: ${report.job}`,
+      "reuse_mode: report",
+      `would-reuse: ${existing.would_reuse ? "yes" : "no"}`,
+      existing.reused_from_run ? `source run: ${existing.reused_from_run}` : "source run: none",
+      `real result: ${scored.real_result}`,
+      `reuse would have been correct: ${matchLabel}`,
+      "report mode never skips a job",
+    ])
+    .write();
+}
+
 async function run() {
   const mode = core.getInput("mode") || "lookup";
   const workdir = core.getInput("working-directory") || ".";
   const jobId = core.getInput("job-id", { required: true });
+  const reuseMode = parseResultReuse(core.getInput("reuse-mode") || "enforce");
+  if (mode === "verify") {
+    await verifyReport(workdir, jobId);
+    return;
+  }
   const command = core.getInput("command") || "";
   const configPath = core.getInput("config") || ".ci/reuse.json";
   const recordDir =
@@ -68,11 +139,13 @@ async function run() {
   );
 
   /**
-   * @param {{ skip: boolean, outcome: string, reason: string, reused_from_run?: string, key?: string }} decision
+   * @param {{ skip: boolean, outcome: string, reason: string, reused_from_run?: string, key?: string, would_reuse?: boolean, prediction?: string, reuse_mode?: string }} decision
    */
   const finish = (decision) => {
-    core.setOutput("skip", decision.skip ? "true" : "false");
-    core.setOutput("outcome", decision.outcome);
+    const reportMode = reuseMode === "report" && mode === "lookup";
+    const skip = reportMode ? false : decision.skip;
+    core.setOutput("skip", skip ? "true" : "false");
+    core.setOutput("outcome", reportMode ? "ran" : decision.outcome);
     core.setOutput("reason", decision.reason);
     if (decision.reused_from_run) {
       core.setOutput("reused-from-run", decision.reused_from_run);
@@ -80,27 +153,42 @@ async function run() {
     if (decision.key) {
       core.setOutput("key", decision.key);
     }
+    const existing = mode === "record" ? readExistingReport(workdir) : {};
     writeReport(workdir, {
+      ...existing,
       job: jobId,
       mode,
-      outcome: decision.outcome,
-      reason: decision.reason,
-      skip: decision.skip,
-      key: decision.key || "",
-      reused_from_run: decision.reused_from_run || "",
+      reuse_mode: reuseMode === "off" ? "enforce" : reuseMode,
+      outcome: reportMode ? "ran" : mode === "record" && existing.outcome ? existing.outcome : decision.outcome,
+      reason: mode === "record" && existing.reason ? existing.reason : decision.reason,
+      skip: mode === "record" ? false : skip,
+      key: decision.key || existing.key || "",
+      reused_from_run: decision.reused_from_run || existing.reused_from_run || "",
+      would_reuse: reportMode
+        ? Boolean(decision.would_reuse)
+        : existing.would_reuse != null
+          ? Boolean(existing.would_reuse)
+          : decision.skip,
+      prediction:
+        reportMode
+          ? decision.prediction || (decision.would_reuse ? "would-reuse" : "would-run")
+          : existing.prediction || "",
+      recorded: mode === "record" ? true : Boolean(existing.recorded),
       repository: process.env.GITHUB_REPOSITORY || "",
     });
   };
 
   if (!eligible.eligible) {
-    finish({ skip: false, outcome: "ran", reason: eligible.reason });
+    const ran = { skip: false, outcome: "ran", reason: eligible.reason };
+    finish(reuseMode === "report" && mode === "lookup" ? { ...ran, ...reportReuseLookup(ran) } : ran);
     core.info(`result-reuse: ran; ${eligible.reason}`);
     return;
   }
 
   const repository = process.env.GITHUB_REPOSITORY || "";
   if (!repository) {
-    finish({ skip: false, outcome: "ran", reason: "repository identity is missing" });
+    const ran = { skip: false, outcome: "ran", reason: "repository identity is missing" };
+    finish(reuseMode === "report" && mode === "lookup" ? { ...ran, ...reportReuseLookup(ran) } : ran);
     core.info("result-reuse: ran; repository identity is missing");
     return;
   }
@@ -156,6 +244,23 @@ async function run() {
     fork,
     tampered: inspected.tampered,
   });
+  if (reuseMode === "report") {
+    const reported = reportReuseLookup(decision);
+    finish({ ...reported, key: key.key });
+    core.info(`result-reuse: ${reported.prediction}; ${reported.reason}`);
+    await core.summary
+      .addHeading("result-reuse", 2)
+      .addList([
+        `job: ${jobId}`,
+        "reuse_mode: report",
+        `prediction: ${reported.prediction}`,
+        reported.reused_from_run ? `source run: ${reported.reused_from_run}` : "source run: none",
+        reported.reason,
+        "report mode never skips a job",
+      ])
+      .write();
+    return;
+  }
   if (decision.skip) {
     const restored = restoreSuccess(recordDir, key.key, {
       junitPath: core.getInput("junit-path") || process.env.CI_JUNIT_PATH || "",

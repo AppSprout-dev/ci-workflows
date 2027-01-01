@@ -1,13 +1,22 @@
 name: result-reuse
 description: >
   Skip a job only when a cryptographic key over every declared input matches a
-  previously passing result. Any doubt runs the job. Shadow mode is separate.
+  previously passing result. Any doubt runs the job. Report mode records
+  would-reuse and still runs the job. Shadow mode is separate.
 author: AppSprout-dev
 inputs:
   mode:
-    description: lookup decides whether to skip. record stores a passing result.
+    description: lookup decides whether to skip. record stores a passing result. verify scores a report-mode run.
     required: false
     default: lookup
+  reuse-mode:
+    description: off, report, or enforce. Report looks up a matching record and still runs the job.
+    required: false
+    default: enforce
+  job-result:
+    description: Real job result used when mode is verify.
+    required: false
+    default: ""
   job-id:
     description: Job id listed in .ci/reuse.json.
     required: true
@@ -53,15 +62,17 @@ inputs:
     default: ""
 outputs:
   skip:
-    description: true only when a passing result was restored.
+    description: true only when a passing result was restored. Report mode always reports false.
   outcome:
-    description: ran or reused.
+    description: ran or reused. Report mode always reports ran.
   reason:
     description: Decision reason.
   reused-from-run:
-    description: Source run id when outcome is reused.
+    description: Source run id when outcome is reused or report mode would reuse.
   key:
     description: Computed reuse key.
+  reuse-correct:
+    description: true when report-mode reuse would have matched the real passing result.
 runs:
   using: node24
   main: dist/index.js

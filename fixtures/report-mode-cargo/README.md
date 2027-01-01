@@ -1,0 +1,1 @@
+Planted cargo fixture for report mode. An alpha source change selects alpha and reverse dependents. A failure planted in gamma is outside that selection and must be surfaced as would-have-missed while report mode still runs the full workspace.
