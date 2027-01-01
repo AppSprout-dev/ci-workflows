@@ -67,7 +67,7 @@ describe("fast-gate static-check", () => {
     assert.match(workflow, /zero-work-jobs: \$\{\{ inputs\.build-before-test && 'test-after-build' \|\| 'test' \}\}/);
     assert.match(workflow, /job: test-after-build/);
     assert.match(workflow, /work-count-test-after-build\.json/);
-    assert.match(workflow, /name: work-count-test-after-build/);
+    assert.match(workflow, /ARTIFACT_PREFIX \}\}work-count-test-after-build/);
     assert.match(workflow, /if-no-files-found: \$\{\{ inputs\.zero-work-guard == 'enforce' && 'error' \|\| 'warn' \}\}/);
   });
 
