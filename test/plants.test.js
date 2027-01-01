@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { parseCatalog, makeScratchCopy, applyChange, runPlantedFailures, runGate, gateInvocation } = require("../lib/plants");
+const { parseCatalog, makeScratchCopy, applyChange, runPlantedFailures, listPlantIds, runGate, gateInvocation } = require("../lib/plants");
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "plants-"));
@@ -207,6 +207,54 @@ describe("plant catalog", () => {
     assert.equal(report.control, "green", report.output || "");
     assert.equal(report.plants[0].result, "caught");
     assert.equal(report.result, "pass");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("lists catalog plants and can run one plant after a green control", () => {
+    const root = tempDir();
+    const repo = path.join(root, "repo");
+    initRepo(repo);
+    const catalog = path.join(repo, "catalog.json");
+    fs.writeFileSync(
+      catalog,
+      JSON.stringify({
+        format_version: 1,
+        gate: { command: "node gate.js || { echo planted-fail; exit 1; }", shell: "bash" },
+        plants: [
+          {
+            id: "create-fail",
+            what: "create the fail marker",
+            change: { type: "write", file: "fail", contents: "1\n" },
+            expect: { gate: "red", signal: { message_contains: "planted-fail" } },
+            targets: "harness",
+            source: "test",
+          },
+        ],
+      }),
+    );
+    spawnSync("git", ["add", "catalog.json"], { cwd: repo });
+    spawnSync("git", ["commit", "-m", "catalog"], { cwd: repo });
+    assert.deepEqual(listPlantIds(catalog), ["create-fail"]);
+    const control = runPlantedFailures({
+      repo,
+      catalogPath: catalog,
+      workRoot: path.join(root, "control"),
+      controlOnly: true,
+    });
+    assert.equal(control.control, "green", control.output || "");
+    assert.equal(control.result, "pass");
+    assert.equal(control.plants.length, 0);
+    const one = runPlantedFailures({
+      repo,
+      catalogPath: catalog,
+      workRoot: path.join(root, "one"),
+      onlyPlant: "create-fail",
+      skipControl: true,
+    });
+    assert.equal(one.plants.length, 1);
+    assert.equal(one.plants[0].id, "create-fail");
+    assert.equal(one.plants[0].result, "caught");
+    assert.equal(one.result, "pass");
     fs.rmSync(root, { recursive: true, force: true });
   });
 

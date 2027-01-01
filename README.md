@@ -106,7 +106,7 @@ The guard stays opt-in. A caller repository switches it from `off` to `report` o
 
 ## Planted failures
 
-`.github/workflows/planted-failures.yml` copies the commit under test, runs the gate on an unchanged scratch copy, then applies one catalog plant at a time. The control must be green. Each plant must turn the gate red for the expected reason. A plant that stays green means the gate has a hole. The scratch copy has no remote, and the workflow token stays read-only. Each plant run has its own timeout.
+`.github/workflows/planted-failures.yml` copies the commit under test, runs the gate on an unchanged scratch copy, then applies each catalog plant in its own job. The control must be green. Each plant must turn the gate red for the expected reason. A plant that stays green means the gate has a hole. The scratch copy has no remote, and the workflow token stays read-only. Each plant run has its own timeout.
 
 This repository runs that check on a schedule and on pull requests, on standard GitHub-hosted runners. Other repositories stay opt-in. A repository turns the workflow on with a catalog at `.ci/plants/catalog.json` and a caller workflow only after evidence that the negative control is green and each plant goes red for the expected reason. That evidence is a `planted-failures.json` from the run. The repository owner decides, after the shared-workflows maintainer reviews that evidence. `timeout-minutes` is required. Plants should use the fast gate only.
 
