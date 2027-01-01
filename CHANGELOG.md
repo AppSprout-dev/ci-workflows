@@ -9,6 +9,7 @@ Cargo fail-closed reuse, crate-level affected-test selection, a persistent per-r
 - Self-hosted `runner-env` keeps cargo `target/` and registry plus uv/pip caches on the runner. Isolated jobs skip the GitHub cache restore and save. Concurrent jobs on one runner claim separate cargo target slots. The cache is bounded and cleaned when it exceeds `cache-max-gb`. Fork pull requests use a scratch cache and do not write the trusted runner cache.
 - `max-workers` caps `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, and `PYTEST_XDIST_AUTO_NUM_WORKERS`. The default is empty, so a caller that leaves it unset keeps today's thread defaults.
 - Pytest selection fails closed on import forms the static resolver cannot map with confidence: `from pkg import *`, `importlib.import_module`, `__import__`, `pytest_plugins` in a conftest or test, and pytest plugin entry points. `import a.b as c`, `from . import x`, and `from .. import x` stay mapped when the resolver can name the module.
+- A conftest `from pkg import *` runs the full suite even when the package `__init__.py` lists a submodule in `__all__` without importing it. A change to that submodule is not treated as a mapped subset.
 - Result reuse rejects a stored record whose `repository` field is missing or does not match the current repository, and the job runs.
 - Defaults stay `off` or empty, so a v0.4.0 caller that leaves the new inputs unset sees no behavior change.
 

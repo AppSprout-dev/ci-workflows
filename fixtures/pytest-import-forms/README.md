@@ -9,6 +9,7 @@ Mapped when the resolver can name the module:
 Full suite when the form cannot be mapped with confidence:
 
 - `star-import`: `from pkg_a import *`
+- `conftest-star-all`: conftest `from pkg_a import *` while `pkg_a/__init__.py` lists `helper` in `__all__` without importing it
 - `importlib`: `importlib.import_module`
 - `dunder-import`: `__import__`
 - `pytest-plugins`: `pytest_plugins` in conftest

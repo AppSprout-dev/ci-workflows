@@ -200,4 +200,23 @@ describe("pytest import forms", () => {
     assert.equal(decision.mode, "full");
     fs.rmSync(repo.dir, { recursive: true, force: true });
   });
+
+  it("catches a fixture-only failure when conftest star-imports a package whose __all__ lists a submodule", () => {
+    const fixture = path.join(FORMS, "conftest-star-all");
+    const row = scan(fixture, "tests/conftest.py");
+    assert.equal(row.ok, false);
+    const repo = prepared(fixture);
+    fs.writeFileSync(path.join(repo.dir, "pkg_a/helper.py"), "VALUE = 2\n");
+    git(repo.dir, ["add", "-A"]);
+    git(repo.dir, ["commit", "-q", "-m", "break helper"]);
+    const decision = decide(repo);
+    assert.equal(decision.mode, "full");
+    const pytest = spawnSync("python3", ["-m", "pytest", "-q"], {
+      cwd: repo.dir,
+      encoding: "utf8",
+      env: { ...process.env, PYTHONPATH: repo.dir },
+    });
+    assert.notEqual(pytest.status, 0);
+    fs.rmSync(repo.dir, { recursive: true, force: true });
+  });
 });

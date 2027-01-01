@@ -907,7 +907,7 @@ jobs:
       - name: Confirm cargo is available
         run: rustc --version && cargo --version
       - name: Cargo selection, reuse, and local cache fixtures
-        run: node --test test/cargo-select.test.js test/v041-fail-closed.test.js test/local-cache.test.js
+        run: node --test test/cargo-select.test.js test/v041-fail-closed.test.js test/local-cache.test.js test/pytest-import-forms.test.js
 
   ci-gate:
     name: ci-gate
