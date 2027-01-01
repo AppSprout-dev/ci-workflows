@@ -7,7 +7,6 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { parseCatalog, makeScratchCopy, applyChange, runPlantedFailures, listPlantIds, runGate, gateInvocation, MATRIX_JOB_CAP } = require("../lib/plants");
-const ROOT = path.resolve(__dirname, "..");
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "plants-"));
@@ -96,10 +95,17 @@ describe("plant catalog", () => {
 
   it("restores history and tags before cloning a shallow tagless checkout", () => {
     const root = tempDir();
+    const upstream = path.join(root, "upstream");
+    initRepo(upstream);
+    const earlier = spawnSync("git", ["rev-parse", "HEAD"], { cwd: upstream, encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(path.join(upstream, "later.txt"), "later\n");
+    spawnSync("git", ["add", "later.txt"], { cwd: upstream });
+    spawnSync("git", ["commit", "-m", "later"], { cwd: upstream });
+    spawnSync("git", ["tag", "history-marker"], { cwd: upstream });
     const shallow = path.join(root, "shallow");
     const cloned = spawnSync(
       "git",
-      ["clone", "--depth", "1", "--no-tags", `file://${ROOT}`, shallow],
+      ["clone", "--depth", "1", "--no-tags", `file://${upstream}`, shallow],
       { encoding: "utf8" },
     );
     assert.equal(cloned.status, 0, cloned.stderr || cloned.stdout);
@@ -109,10 +115,7 @@ describe("plant catalog", () => {
     );
     assert.equal(spawnSync("git", ["tag"], { cwd: shallow, encoding: "utf8" }).stdout.trim(), "");
     assert.notEqual(
-      spawnSync("git", ["cat-file", "-t", "ab79f34f38277e1da71f154fd0e32462a5b68d64"], {
-        cwd: shallow,
-        encoding: "utf8",
-      }).status,
+      spawnSync("git", ["cat-file", "-t", earlier], { cwd: shallow, encoding: "utf8" }).status,
       0,
     );
     const copy = path.join(root, "copy");
@@ -122,14 +125,11 @@ describe("plant catalog", () => {
       "false",
     );
     assert.equal(
-      spawnSync("git", ["cat-file", "-t", "ab79f34f38277e1da71f154fd0e32462a5b68d64"], {
-        cwd: copy,
-        encoding: "utf8",
-      }).stdout.trim(),
+      spawnSync("git", ["cat-file", "-t", earlier], { cwd: copy, encoding: "utf8" }).stdout.trim(),
       "commit",
     );
     assert.equal(
-      spawnSync("git", ["rev-parse", "--verify", "v0^{commit}"], { cwd: copy, encoding: "utf8" }).status,
+      spawnSync("git", ["rev-parse", "--verify", "history-marker^{commit}"], { cwd: copy, encoding: "utf8" }).status,
       0,
     );
     assert.equal(spawnSync("git", ["remote"], { cwd: copy, encoding: "utf8" }).stdout.trim(), "");
