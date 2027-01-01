@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add reusable workflow `fleet-board-sync.yml` and `actions/fleet-board-sync` so bots manage labels while an organization project stays in sync. Config comes from the caller `config` input or `vars.FLEET_BOARD_CONFIG`: project id, field ids, option maps, skip list, and workstream map. Defaults are empty. Missing config fails closed.
+- The escalate field name and trigger labels are configurable. A trigger label adds the item and sets that field to Yes; clearing every trigger label sets No. `owner:<bot>` sets Owner, creating a missing option when needed, and clears Owner when no `owner:` label remains. Workstream comes from the configured repository mapping. Field and option ids are resolved by name at runtime. The action never writes Status, never archives items, and never posts comments.
+- The content query uses `repository.issueOrPullRequest(number:)`. `--dry-run` prints intended mutations without writing. `auto-add` defaults to `false`. When true, `opened` and `reopened` add the item unless the repository is on the configured skip list.
+- Callers pass the organization secret `FLEET_PROJECT_TOKEN`. A missing token fails once with a clear error. The reusable workflow takes a `runs-on` input and uses the same visibility default as `planted-failures.yml`.
+
 ## 0.4.3
 
 Release cargo target slots at job end, count cargo tests for the zero-work guard, and cap .NET parallelism with `max-workers`.

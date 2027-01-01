@@ -1,0 +1,25 @@
+# Auto-add caller for a repository that does not have built-in project auto-add.
+# Each repository owner turns auto-add on for that repository.
+# Fork pull requests: keep this file on pull_request_target only when the job
+# never checks out pull request code. The shared workflow checks out only the
+# public ci-workflows repository and then calls the GitHub API.
+name: fleet-board-sync
+
+on:
+  issues:
+    types: [opened, reopened, labeled, unlabeled]
+  pull_request_target:
+    types: [opened, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  sync:
+    uses: AppSprout-dev/ci-workflows/.github/workflows/fleet-board-sync.yml@v0
+    with:
+      auto-add: true
+    secrets:
+      FLEET_PROJECT_TOKEN: ${{ secrets.FLEET_PROJECT_TOKEN }}

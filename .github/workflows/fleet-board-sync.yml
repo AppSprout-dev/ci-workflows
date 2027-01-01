@@ -1,0 +1,97 @@
+name: fleet-board-sync
+
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: JSON board config. Empty uses vars.FLEET_BOARD_CONFIG. Missing config fails closed.
+        required: false
+        type: string
+        default: ""
+      auto-add:
+        description: Add a newly opened or reopened issue or pull request when built-in auto-add is unavailable.
+        required: false
+        type: boolean
+        default: false
+      auto-add-skip:
+        description: JSON array of repository names already covered by built-in auto-add. Empty uses the config skip list.
+        required: false
+        type: string
+        default: ""
+      workstream-map:
+        description: JSON object or YAML mapping from repository name to Workstream option. Empty uses the config map.
+        required: false
+        type: string
+        default: ""
+      dry-run:
+        description: Print intended mutations without writing.
+        required: false
+        type: boolean
+        default: false
+      runs-on:
+        description: JSON array of runner labels. Empty uses the visibility default.
+        required: false
+        type: string
+        default: ""
+    secrets:
+      FLEET_PROJECT_TOKEN:
+        description: Organization token with Projects read/write and Issues plus Pull requests read.
+        required: true
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: fleet-board-sync-${{ github.repository }}-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: sync
+    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    timeout-minutes: 2
+    steps:
+      - name: Require FLEET_PROJECT_TOKEN
+        env:
+          FLEET_PROJECT_TOKEN: ${{ secrets.FLEET_PROJECT_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FLEET_PROJECT_TOKEN}" ]; then
+            echo "::error::fleet-board-sync: FLEET_PROJECT_TOKEN is missing. Pass the organization secret FLEET_PROJECT_TOKEN to this workflow."
+            exit 1
+          fi
+      - name: Check out the public workflow repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            actions/fleet-board-sync
+            actions/validate-inputs
+      - name: Validate runner labels
+        uses: ./actions/validate-inputs
+        with:
+          check-runs-on: "true"
+          runs-on: ${{ inputs.runs-on }}
+      - name: Require board config
+        env:
+          CONFIG: ${{ inputs.config != '' && inputs.config || vars.FLEET_BOARD_CONFIG }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CONFIG}" ]; then
+            echo "::error::fleet-board-sync: board config is missing. Pass the config input or set the organization variable FLEET_BOARD_CONFIG."
+            exit 1
+          fi
+      - name: Sync the organization project from labels
+        uses: ./actions/fleet-board-sync
+        with:
+          token: ${{ secrets.FLEET_PROJECT_TOKEN }}
+          config: ${{ inputs.config != '' && inputs.config || vars.FLEET_BOARD_CONFIG }}
+          auto-add: ${{ inputs.auto-add }}
+          auto-add-skip: ${{ inputs.auto-add-skip }}
+          workstream-map: ${{ inputs.workstream-map }}
+          dry-run: ${{ inputs.dry-run }}
+          event-action: ${{ github.event.action }}
