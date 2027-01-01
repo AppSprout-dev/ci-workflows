@@ -1,0 +1,53 @@
+name: fleet-board-sync
+description: Keep an organization project in sync from issue and pull request labels.
+author: AppSprout-dev
+inputs:
+  token:
+    description: Token from the FLEET_PROJECT_TOKEN secret. Organization Projects read/write, repository Issues and Pull requests read.
+    required: true
+  config:
+    description: JSON board config or path. Empty uses FLEET_BOARD_CONFIG. Missing config fails closed.
+    required: false
+    default: ""
+  owner:
+    description: Repository owner. Empty reads the current event.
+    required: false
+    default: ""
+  repo:
+    description: Repository name. Empty reads the current event.
+    required: false
+    default: ""
+  number:
+    description: Issue or pull request number. Empty reads the current event.
+    required: false
+    default: ""
+  workstream-map:
+    description: JSON object or YAML mapping from repository name to Workstream option. Empty uses the config map.
+    required: false
+    default: ""
+  dry-run:
+    description: Print intended mutations without writing.
+    required: false
+    default: "false"
+  auto-add:
+    description: When true, add a newly opened or reopened issue or pull request unless the repository is on the skip list.
+    required: false
+    default: "false"
+  auto-add-skip:
+    description: JSON array or comma-separated repository names that built-in auto-add already covers. Empty uses the config skip list.
+    required: false
+    default: ""
+  event-action:
+    description: Event action such as opened, reopened, labeled, or unlabeled. Empty reads the current event.
+    required: false
+    default: ""
+outputs:
+  dry-run:
+    description: Whether this run skipped writes.
+  intent-count:
+    description: Number of mutations planned or applied.
+  item-id:
+    description: Project item id when the item is on the project.
+runs:
+  using: node24
+  main: dist/index.js

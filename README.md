@@ -203,6 +203,9 @@ Path filtering uses [dorny/paths-filter](https://github.com/dorny/paths-filter),
 - [docs/migrate-cargo-caller.md](docs/migrate-cargo-caller.md)
 - [docs/cross-version.md](docs/cross-version.md)
 - [RELEASING.md](RELEASING.md)
+- [docs/fleet-board-sync.md](docs/fleet-board-sync.md)
+- [examples/fleet-board-sync.yml](examples/fleet-board-sync.yml)
+- [examples/fleet-board-sync-auto-add.yml](examples/fleet-board-sync-auto-add.yml)
 
 ## Developing this repository
 

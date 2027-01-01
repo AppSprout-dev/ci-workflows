@@ -1,0 +1,21 @@
+# Caller for label-driven project sync.
+# Built-in auto-add already covers this repository, so auto-add stays false.
+# Board ids live in vars.FLEET_BOARD_CONFIG, not in this public example.
+name: fleet-board-sync
+
+on:
+  issues:
+    types: [opened, reopened, labeled, unlabeled]
+  pull_request:
+    types: [opened, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  sync:
+    uses: AppSprout-dev/ci-workflows/.github/workflows/fleet-board-sync.yml@v0
+    secrets:
+      FLEET_PROJECT_TOKEN: ${{ secrets.FLEET_PROJECT_TOKEN }}

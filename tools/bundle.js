@@ -23,6 +23,7 @@ const ACTIONS = [
   "test-select",
   "result-reuse",
   "runner-env",
+  "fleet-board-sync",
 ];
 
 /**
