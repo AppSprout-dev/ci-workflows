@@ -79,6 +79,7 @@ In that shape, call `actions/runner-env`, `actions/job-summary`, `actions/ci-gat
 - Private repositories use self-hosted runners.
 - If the caller omits `runs-on`, the workflow picks from `github.event.repository.private`.
 - The default never selects GitHub larger runners. Pass a JSON array when you need specific labels, for example `'["self-hosted","Windows","X64","my-windows-runner"]'`.
+- `light-runs-on` sends light jobs to a second label set. Empty falls back to `runs-on`. Light jobs are change detection when `static-check` is off, docs, lint with no toolchains, `ci-gate`, and `ci-summary`. Test, build, and static-check stay on `runs-on`. A generic Linux ARM64 example is in [examples/linux-light-runners.yml](examples/linux-light-runners.yml).
 
 On GitHub-hosted runners, `runner-env` is a no-op and the workflow restores `actions/cache`. On self-hosted runners, `runner-env` roots toolchain and package caches under `${CI_CACHE_ROOT:-$HOME/.ci-cache}/<runner_key>/` so two runners on one machine do not share `~/.cargo`, `~/.rustup`, uv, npm, NuGet, or `target/`. That persistent cache holds cargo `target/` and registry plus uv/pip, so a self-hosted job does not upload or download those directories through the GitHub cache service. Concurrent jobs on one runner claim separate cargo target slots. `runner-env` releases the claimed slot when the job ends, so the next sequential job reuses the lowest free slot and a warm `target/`. Repositories that share one runner share the slot-0 `target/` budget. The cache is bounded by `cache-max-gb` and cleaned when it grows past that bound. Maintenance holds the runner setup lock and skips claimed slots and active overflow directories. Fork pull requests use a scratch cache and do not write the trusted runner cache.
 
@@ -115,7 +116,7 @@ This repository runs that check on a schedule and on pull requests, on standard 
 
 1. Open a pull request in this repository.
 2. Wait for this repository's own CI on GitHub-hosted runners.
-3. After merge, the maintainer tags the release (`v0.1.1`) and moves `v0`.
+3. After merge, the maintainer tags the release (`v0.1.1`) and moves `v0`. The move is forward-only; see [RELEASING.md](RELEASING.md).
 4. Try the new tag on one caller repository.
 5. If that caller is green, leave `@v0` in the other callers so they pick up the moved tag.
 
@@ -180,6 +181,7 @@ Path filtering uses [dorny/paths-filter](https://github.com/dorny/paths-filter),
 ## Examples
 
 - [examples/linux-self-hosted-private.yml](examples/linux-self-hosted-private.yml)
+- [examples/linux-light-runners.yml](examples/linux-light-runners.yml)
 - [examples/windows-self-hosted-private.yml](examples/windows-self-hosted-private.yml)
 - [examples/windows-compiled-app.yml](examples/windows-compiled-app.yml)
 - [examples/public-github-hosted.yml](examples/public-github-hosted.yml)
@@ -198,6 +200,7 @@ Path filtering uses [dorny/paths-filter](https://github.com/dorny/paths-filter),
 - [docs/migrate-pytest-caller.md](docs/migrate-pytest-caller.md)
 - [docs/migrate-cargo-caller.md](docs/migrate-cargo-caller.md)
 - [docs/cross-version.md](docs/cross-version.md)
+- [RELEASING.md](RELEASING.md)
 
 ## Developing this repository
 

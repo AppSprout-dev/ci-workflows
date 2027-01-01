@@ -18,6 +18,10 @@ inputs:
     description: JSON array of runner labels. Empty uses the workflow default.
     required: false
     default: ""
+  light-runs-on:
+    description: JSON array of runner labels for light jobs. Empty falls back to runs-on.
+    required: false
+    default: ""
   fail-closed:
     description: Optional boolean. Empty is false.
     required: false
@@ -64,6 +68,10 @@ inputs:
     default: "false"
   check-runs-on:
     description: When true, validate runs-on, including the empty default.
+    required: false
+    default: "false"
+  check-light-runs-on:
+    description: When true, validate light-runs-on, including the empty default.
     required: false
     default: "false"
   static-check:

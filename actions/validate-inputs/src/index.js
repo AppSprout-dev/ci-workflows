@@ -39,6 +39,10 @@ async function run() {
     const runsOn = parseRunsOn(core.getInput("runs-on"), "runs-on");
     checked.push(`runs-on=${runsOn ? JSON.stringify(runsOn) : "(default)"}`);
   }
+  if (flag("check-light-runs-on") || core.getInput("light-runs-on")) {
+    const lightRunsOn = parseRunsOn(core.getInput("light-runs-on"), "light-runs-on");
+    checked.push(`light-runs-on=${lightRunsOn ? JSON.stringify(lightRunsOn) : "(default)"}`);
+  }
 
   for (const name of [
     "fail-closed",

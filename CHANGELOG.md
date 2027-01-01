@@ -12,6 +12,9 @@ Release cargo target slots at job end, count cargo tests for the zero-work guard
 - A v0.4.1 pid-less claim is released when no matching runner worker is live. If that cannot be proved, the claim stays until the previous 6-hour age limit, so a live slot is not stolen.
 - Release `N` accepts artifacts written by release `N-1`, so a `@v0` move mid-run does not break work-count files, reuse records, selection output, or ci-summary inputs. Malformed artifacts still fail closed.
 - `shadow-reuse` hashes the same `extra-json` object as `result-reuse`, including the empty object when the input is unset. The same declared inputs now produce the same key.
+- `fast-gate.yml` and `nightly.yml` accept `light-runs-on`. Light jobs use it when set and fall back to `runs-on` when it is empty. The default is empty, so a caller that leaves it unset keeps today's runner choice. Test, build, and static-check jobs stay on `runs-on`.
+- Unrecognized mode values fail closed with a clear error. `result-reuse` `mode` and `reuse-mode`, `test-select` `select-mode` and `phase`, `zero-work-guard`, `work-count` `mode`, `kind`, and `runner-kind`, and the other enum inputs no longer fall back to a default or a real lookup.
+- Moving `v0` is forward-only. `tools/move-v0.js` refuses to point `v0` at a lower semantic version than its current target. See [RELEASING.md](RELEASING.md).
 
 The maintainer tags `v0.4.3` and moves `v0` after review. This change does not create those tags.
 

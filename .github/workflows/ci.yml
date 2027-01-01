@@ -30,13 +30,13 @@ jobs:
       - name: Install actionlint and shellcheck
         run: |
           set -euo pipefail
-          if ! command -v shellcheck >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y shellcheck
-          fi
-          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
-            | tar -xz actionlint
+          machine="$(uname -m)"
+          actionlint_url="$(node tools/linux-release-url.js actionlint "$machine")"
+          shellcheck_url="$(node tools/linux-release-url.js shellcheck "$machine")"
+          curl -fsSL "$actionlint_url" | tar -xz actionlint
           sudo mv actionlint /usr/local/bin/actionlint
+          curl -fsSL "$shellcheck_url" | tar -xJ
+          sudo mv "shellcheck-v0.10.0/shellcheck" /usr/local/bin/shellcheck
       - name: actionlint
         run: actionlint -color
       - name: shellcheck

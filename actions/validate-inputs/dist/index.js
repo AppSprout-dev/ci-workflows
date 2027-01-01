@@ -46,6 +46,10 @@ async function run() {
     const runsOn = parseRunsOn(core.getInput("runs-on"), "runs-on");
     checked.push(`runs-on=${runsOn ? JSON.stringify(runsOn) : "(default)"}`);
   }
+  if (flag("check-light-runs-on") || core.getInput("light-runs-on")) {
+    const lightRunsOn = parseRunsOn(core.getInput("light-runs-on"), "light-runs-on");
+    checked.push(`light-runs-on=${lightRunsOn ? JSON.stringify(lightRunsOn) : "(default)"}`);
+  }
 
   for (const name of [
     "fail-closed",
@@ -309,6 +313,24 @@ function parseBoolean(raw, name, options) {
 
 /**
  * @param {unknown} raw
+ * @param {string} name
+ * @param {string[]} allowed
+ * @param {string} fallback
+ * @returns {string}
+ */
+function parseEnum(raw, name, allowed, fallback) {
+  const text = textOf(raw).trim();
+  if (!text) {
+    return fallback;
+  }
+  if (!allowed.includes(text)) {
+    throw new Error(`${name} must be ${allowed.join(", ")}; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
+/**
+ * @param {unknown} raw
  * @param {string} [name]
  * @returns {string}
  */
@@ -381,6 +403,24 @@ function parseRunsOn(raw, name) {
     }
   }
   return parsed.map((item) => String(item).trim());
+}
+
+/**
+ * @param {{ light?: boolean, lightRunsOn?: unknown, runsOn?: unknown, isPrivate?: boolean }} input
+ * @returns {string}
+ */
+function resolveJobRunsOn(input) {
+  const lightRunsOn = textOf(input.lightRunsOn).trim();
+  const runsOn = textOf(input.runsOn).trim();
+  if (input.light && lightRunsOn) {
+    parseRunsOn(lightRunsOn, "light-runs-on");
+    return lightRunsOn;
+  }
+  if (runsOn) {
+    parseRunsOn(runsOn, "runs-on");
+    return runsOn;
+  }
+  return input.isPrivate ? '["self-hosted"]' : '["ubuntu-latest"]';
 }
 
 /**
@@ -551,9 +591,11 @@ module.exports = {
   KNOWN_TOOLCHAINS,
   KNOWN_SHELLS,
   parseBoolean,
+  parseEnum,
   parseShell,
   parseToolchains,
   parseRunsOn,
+  resolveJobRunsOn,
   parseTrueFalse,
   parseNonNegativeInt,
   parsePositiveInt,

@@ -11,7 +11,7 @@ const fs = __nccwpck_require__(24);
 const path = __nccwpck_require__(760);
 const core = __nccwpck_require__(536);
 const { errorMessage } = __nccwpck_require__(357);
-const { parseBoolean, parseTestSelect } = __nccwpck_require__(844);
+const { parseBoolean, parseEnum, parseTestSelect } = __nccwpck_require__(844);
 const { loadConfig, buildMap, readMap, writeMap, selectTests } = __nccwpck_require__(219);
 const { scoreWouldHaveMissed } = __nccwpck_require__(670);
 
@@ -71,7 +71,8 @@ async function scoreReport() {
 }
 
 async function run() {
-  const phase = core.getInput("phase") || "select";
+  const phase = parseEnum(core.getInput("phase"), "phase", ["select", "score"], "select");
+  parseTestSelect(core.getInput("select-mode") || "enforce");
   if (phase === "score") {
     await scoreReport();
     return;
@@ -145,6 +146,9 @@ if (require.main === require.cache[eval('__filename')]) {
     core.setOutput("reason", `selector error: ${errorMessage(err)}`);
     core.setOutput("args", "");
     core.setOutput("run-mode", "full");
+    if (/must be /.test(errorMessage(err))) {
+      core.setFailed(errorMessage(err));
+    }
     core.info(`test-select: full; selector error: ${errorMessage(err)}`);
   });
 }
@@ -2397,6 +2401,24 @@ function parseBoolean(raw, name, options) {
 
 /**
  * @param {unknown} raw
+ * @param {string} name
+ * @param {string[]} allowed
+ * @param {string} fallback
+ * @returns {string}
+ */
+function parseEnum(raw, name, allowed, fallback) {
+  const text = textOf(raw).trim();
+  if (!text) {
+    return fallback;
+  }
+  if (!allowed.includes(text)) {
+    throw new Error(`${name} must be ${allowed.join(", ")}; got ${JSON.stringify(raw)}`);
+  }
+  return text;
+}
+
+/**
+ * @param {unknown} raw
  * @param {string} [name]
  * @returns {string}
  */
@@ -2469,6 +2491,24 @@ function parseRunsOn(raw, name) {
     }
   }
   return parsed.map((item) => String(item).trim());
+}
+
+/**
+ * @param {{ light?: boolean, lightRunsOn?: unknown, runsOn?: unknown, isPrivate?: boolean }} input
+ * @returns {string}
+ */
+function resolveJobRunsOn(input) {
+  const lightRunsOn = textOf(input.lightRunsOn).trim();
+  const runsOn = textOf(input.runsOn).trim();
+  if (input.light && lightRunsOn) {
+    parseRunsOn(lightRunsOn, "light-runs-on");
+    return lightRunsOn;
+  }
+  if (runsOn) {
+    parseRunsOn(runsOn, "runs-on");
+    return runsOn;
+  }
+  return input.isPrivate ? '["self-hosted"]' : '["ubuntu-latest"]';
 }
 
 /**
@@ -2639,9 +2679,11 @@ module.exports = {
   KNOWN_TOOLCHAINS,
   KNOWN_SHELLS,
   parseBoolean,
+  parseEnum,
   parseShell,
   parseToolchains,
   parseRunsOn,
+  resolveJobRunsOn,
   parseTrueFalse,
   parseNonNegativeInt,
   parsePositiveInt,

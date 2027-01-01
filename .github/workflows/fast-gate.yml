@@ -12,6 +12,15 @@ on:
         required: false
         type: string
         default: ""
+      light-runs-on:
+        description: >
+          JSON array of runner labels for light jobs: change detection when
+          static-check is off, docs, lint with no toolchains, ci-gate, and
+          ci-summary. Empty falls back to runs-on. The intended light runner
+          is Linux ARM64. Heavy jobs never use this input.
+        required: false
+        type: string
+        default: ""
       force-full-ci-paths:
         description: JSON array of globs that force full CI when matched.
         required: false
@@ -171,7 +180,7 @@ env:
 jobs:
   changes:
     name: changes
-    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON((inputs.static-check == 'off' && inputs.light-runs-on != '' && inputs.light-runs-on) || (inputs.runs-on != '' && inputs.runs-on) || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: ${{ fromJSON(inputs.static-check != 'off' && format('{0}', inputs.static-check-timeout-minutes) || '360') }}
     outputs:
       run_heavy: ${{ steps.decide.outputs.run_heavy }}
@@ -198,9 +207,11 @@ jobs:
           check-shell: "true"
           check-toolchains: "true"
           check-runs-on: "true"
+          check-light-runs-on: "true"
           shell: ${{ inputs.shell }}
           toolchains: ${{ inputs.toolchains }}
           runs-on: ${{ inputs.runs-on }}
+          light-runs-on: ${{ inputs.light-runs-on }}
           force-isolation: ${{ inputs.force-isolation }}
           check-static-check: "true"
           static-check: ${{ inputs.static-check }}
@@ -307,7 +318,7 @@ jobs:
   docs:
     name: docs
     needs: changes
-    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.light-runs-on != '' && inputs.light-runs-on || inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -359,7 +370,7 @@ jobs:
     name: lint
     needs: changes
     if: needs.changes.outputs.run_heavy == 'true' && inputs.lint-command != ''
-    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON((inputs.toolchains == '' && inputs.light-runs-on != '' && inputs.light-runs-on) || (inputs.runs-on != '' && inputs.runs-on) || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -936,7 +947,7 @@ jobs:
     name: ci-gate
     if: always()
     needs: [changes, docs, lint, test, test-after-build, build]
-    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.light-runs-on != '' && inputs.light-runs-on || inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.zero-work-guard != 'off'
@@ -972,7 +983,7 @@ jobs:
     name: ci-summary
     if: always()
     needs: [changes, docs, lint, test, test-after-build, build, ci-gate]
-    runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
+    runs-on: ${{ fromJSON(inputs.light-runs-on != '' && inputs.light-runs-on || inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     steps:
       - name: Check out caller for the zero-work allow file
         if: inputs.zero-work-guard != 'off'
