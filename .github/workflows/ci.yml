@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, cursor/parallel-ci-self-tests-9c44]
   pull_request:
   merge_group:
   workflow_dispatch:
