@@ -156,11 +156,13 @@ Pin that command to the same commit as CI. Do not use the floating `v0` locally 
 
 ## Affected-test selection
 
-`test-select: enforce` on fast-gate runs only the pytest files a pull request can affect. The default is `off`. Push and merge runs on `integration-branch`, and nightly runs, still execute the full suite and refresh the selection map. The selector fails closed to the full suite when it cannot map a change confidently. See [docs/migrate-pytest-caller.md](docs/migrate-pytest-caller.md).
+`test-select: enforce` on fast-gate runs only the pytest files a pull request can affect. The default is `off`. Push and merge runs on `integration-branch`, and nightly runs, still execute the full suite and refresh the selection map. The selector fails closed to the full suite when it cannot map a change confidently. A changed module that any `conftest.py` imports, directly or through another module, runs the full suite. Documentation paths such as `**/*.md`, `docs/**`, `LICENSE*`, and `.gitignore` are ignored only when every changed file matches them; a mixed change runs the full suite. See [docs/migrate-pytest-caller.md](docs/migrate-pytest-caller.md).
 
 ## Result reuse
 
-`result-reuse: enforce` skips a job only when a cryptographic key over every declared input matches a previously passing result. The default is `off`. Shadow reuse still records a prediction and never skips. A reused job restores the previous JUnit and work-count files and names the source run in the job summary.
+`result-reuse: enforce` skips a job only when a cryptographic key over every declared input matches a previously passing result. The key covers only the inputs listed in `.ci/reuse.json`, plus the command, workflow, ci-workflows SHA, toolchains, runner environment, repository identity, and selection fingerprint. Callers must list every file the job reads. An undeclared input can change without changing the key. The default is `off`. Shadow reuse still records a prediction and never skips. A reused job restores the previous JUnit and work-count files and names the source run in the job summary.
+
+On a self-hosted runner, the `runner-env` setup lock covers cache and virtualenv preparation. It does not cover a later `uv sync` into that shared virtualenv.
 
 ## Shadow reuse
 

@@ -590,6 +590,13 @@ jobs:
           name: test-select
           path: ${{ inputs.working-directory }}/test-select.json
           if-no-files-found: warn
+      - name: Upload result reuse
+        if: always() && inputs.result-reuse != 'off'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-reuse
+          path: ${{ inputs.working-directory }}/result-reuse.json
+          if-no-files-found: warn
       - name: Job summary
         if: always()
         uses: ./.ci-workflows/actions/job-summary
@@ -858,6 +865,12 @@ jobs:
         with:
           name: test-select
           path: test-select-artifact
+      - name: Download result reuse
+        if: inputs.result-reuse != 'off'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: result-reuse
+          path: result-reuse-artifact
       - name: Write ci-summary.json
         uses: ./.ci-workflows/actions/ci-summary
         with:
@@ -872,6 +885,7 @@ jobs:
           test-command: ${{ inputs.test-command }}
           zero-work-allow-file: .ci/zero-work-allow.json
           test-select-json: ${{ inputs.test-select != 'off' && 'test-select-artifact/test-select.json' || '' }}
+          result-reuse-json: ${{ inputs.result-reuse != 'off' && 'result-reuse-artifact/result-reuse.json' || '' }}
       - name: Upload ci-summary.json
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

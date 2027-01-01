@@ -15,4 +15,5 @@ __pycache__/
 *.pyc
 .ci/test-select-map.json
 /test-select.json
+/result-reuse.json
 .pytest_cache/

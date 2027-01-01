@@ -28,6 +28,15 @@ function readReuseConfig(filePath) {
   return raw;
 }
 
+/**
+ * @param {string} workdir
+ * @param {Record<string, unknown>} report
+ */
+function writeReport(workdir, report) {
+  const outputPath = path.resolve(workdir, "result-reuse.json");
+  fs.writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
+}
+
 async function run() {
   const mode = core.getInput("mode") || "lookup";
   const workdir = core.getInput("working-directory") || ".";
@@ -57,11 +66,41 @@ async function run() {
     fork,
   );
 
+  /**
+   * @param {{ skip: boolean, outcome: string, reason: string, reused_from_run?: string, key?: string }} decision
+   */
+  const finish = (decision) => {
+    core.setOutput("skip", decision.skip ? "true" : "false");
+    core.setOutput("outcome", decision.outcome);
+    core.setOutput("reason", decision.reason);
+    if (decision.reused_from_run) {
+      core.setOutput("reused-from-run", decision.reused_from_run);
+    }
+    if (decision.key) {
+      core.setOutput("key", decision.key);
+    }
+    writeReport(workdir, {
+      job: jobId,
+      mode,
+      outcome: decision.outcome,
+      reason: decision.reason,
+      skip: decision.skip,
+      key: decision.key || "",
+      reused_from_run: decision.reused_from_run || "",
+      repository: process.env.GITHUB_REPOSITORY || "",
+    });
+  };
+
   if (!eligible.eligible) {
-    core.setOutput("skip", "false");
-    core.setOutput("outcome", "ran");
-    core.setOutput("reason", eligible.reason);
+    finish({ skip: false, outcome: "ran", reason: eligible.reason });
     core.info(`result-reuse: ran; ${eligible.reason}`);
+    return;
+  }
+
+  const repository = process.env.GITHUB_REPOSITORY || "";
+  if (!repository) {
+    finish({ skip: false, outcome: "ran", reason: "repository identity is missing" });
+    core.info("result-reuse: ran; repository identity is missing");
     return;
   }
 
@@ -76,11 +115,12 @@ async function run() {
     ciWorkflowsSha: core.getInput("ci-workflows-sha") || process.env.GITHUB_SHA || "",
     envNames: Array.isArray(job.env) ? job.env : [],
     extra,
+    repository,
   });
-  core.setOutput("key", key.key);
 
   if (mode === "record") {
     if (fork) {
+      finish({ skip: false, outcome: "ran", reason: "fork pull requests do not write reuse records", key: key.key });
       core.info("result-reuse: fork pull requests do not write reuse records");
       return;
     }
@@ -95,15 +135,14 @@ async function run() {
         event: process.env.GITHUB_EVENT_NAME || "",
         ref: process.env.GITHUB_REF || "",
         created: new Date().toISOString(),
+        repository,
       },
       {
         junitPath: core.getInput("junit-path") || process.env.CI_JUNIT_PATH || "",
         workCountPath: core.getInput("work-count-path") || "",
       },
     );
-    core.setOutput("skip", "false");
-    core.setOutput("outcome", "ran");
-    core.setOutput("reason", "recorded passing result");
+    finish({ skip: false, outcome: "ran", reason: "recorded passing result", key: key.key });
     core.info(`result-reuse: recorded ${key.key}`);
     return;
   }
@@ -122,19 +161,18 @@ async function run() {
       workCountPath: core.getInput("work-count-path") || "",
     });
     if (!restored.ok) {
-      core.setOutput("skip", "false");
-      core.setOutput("outcome", "ran");
-      core.setOutput("reason", restored.reason);
+      finish({ skip: false, outcome: "ran", reason: restored.reason, key: key.key });
       core.info(`result-reuse: ran; ${restored.reason}`);
       return;
     }
   }
-  core.setOutput("skip", decision.skip ? "true" : "false");
-  core.setOutput("outcome", decision.outcome);
-  core.setOutput("reason", decision.reason);
-  if (decision.reused_from_run) {
-    core.setOutput("reused-from-run", decision.reused_from_run);
-  }
+  finish({
+    skip: decision.skip,
+    outcome: decision.outcome,
+    reason: decision.reason,
+    reused_from_run: decision.reused_from_run,
+    key: key.key,
+  });
   core.info(`result-reuse: ${decision.outcome}; ${decision.reason}`);
   await core.summary
     .addHeading("result-reuse", 2)
@@ -144,9 +182,24 @@ async function run() {
 
 if (require.main === module) {
   run().catch((err) => {
+    const workdir = core.getInput("working-directory") || ".";
     core.setOutput("skip", "false");
     core.setOutput("outcome", "ran");
     core.setOutput("reason", errorMessage(err));
+    try {
+      writeReport(workdir, {
+        job: core.getInput("job-id") || "",
+        mode: core.getInput("mode") || "lookup",
+        outcome: "ran",
+        reason: errorMessage(err),
+        skip: false,
+        key: "",
+        reused_from_run: "",
+        repository: process.env.GITHUB_REPOSITORY || "",
+      });
+    } catch {
+      // The job still runs. A missing report cannot skip work.
+    }
     core.info(`result-reuse: ran; ${errorMessage(err)}`);
   });
 }

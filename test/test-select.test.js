@@ -152,6 +152,171 @@ describe("test selection", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it("runs the full suite when a conftest-imported helper changes", () => {
+    const { dir, config, base } = preparedRepo();
+    fs.mkdirSync(path.join(dir, "pkg_a"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "pkg_a/helper.py"), "VALUE = 1\n");
+    fs.writeFileSync(
+      path.join(dir, "tests/conftest.py"),
+      "import pytest\nfrom pkg_a.helper import VALUE\n\n@pytest.fixture\ndef shared():\n    return VALUE\n",
+    );
+    fs.writeFileSync(
+      path.join(dir, "tests/test_a.py"),
+      "from pkg_a.helper import VALUE\n\ndef test_adds() -> None:\n    assert VALUE == 1\n",
+    );
+    fs.writeFileSync(
+      path.join(dir, "tests/test_b.py"),
+      "def test_subs(shared) -> None:\n    assert shared == 1\n",
+    );
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "conftest helper"]);
+    const nextConfig = loadConfig(dir, ".ci/test-select.json");
+    writeMap(path.join(dir, ".ci/test-select-map.json"), buildMap(dir, nextConfig, {}));
+    const nextBase = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(path.join(dir, "pkg_a/helper.py"), "VALUE = 2\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "change helper"]);
+    const decision = selectTests({
+      workdir: dir,
+      config: nextConfig,
+      map: readMap(path.join(dir, ".ci/test-select-map.json")),
+      eventName: "pull_request",
+      ref: "refs/pull/1/merge",
+      integrationBranch: "main",
+      baseSha: nextBase,
+    });
+    assert.equal(decision.mode, "full");
+    assert.match(decision.reason, /conftest/);
+    fs.rmSync(dir, { recursive: true, force: true });
+    void config;
+    void base;
+  });
+
+  it("runs the full suite when a docs path is mixed with a mapped change", () => {
+    const { dir, config, base } = preparedRepo();
+    fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "docs/fixture.json"), "{}\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "docs fixture"]);
+    writeMap(path.join(dir, ".ci/test-select-map.json"), buildMap(dir, config, {}));
+    const nextBase = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(path.join(dir, "pkg_a/__init__.py"), "def add(left, right):\n    return left + right\n");
+    fs.writeFileSync(path.join(dir, "docs/fixture.json"), "{\"changed\": true}\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "mixed docs"]);
+    const decision = selectTests({
+      workdir: dir,
+      config,
+      map: readMap(path.join(dir, ".ci/test-select-map.json")),
+      eventName: "pull_request",
+      ref: "refs/pull/1/merge",
+      integrationBranch: "main",
+      baseSha: nextBase,
+    });
+    assert.equal(decision.mode, "full");
+    assert.match(decision.reason, /unmapped|docs\/fixture\.json/);
+    fs.rmSync(dir, { recursive: true, force: true });
+    void base;
+  });
+
+  it("runs the full suite when a markdown fixture is mixed with a mapped change", () => {
+    const { dir, config } = preparedRepo();
+    fs.mkdirSync(path.join(dir, "fixtures"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "fixtures/case.md"), "case\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "markdown fixture"]);
+    writeMap(path.join(dir, ".ci/test-select-map.json"), buildMap(dir, config, {}));
+    const nextBase = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(path.join(dir, "pkg_b/__init__.py"), "def sub(left, right):\n    return left - right\n");
+    fs.writeFileSync(path.join(dir, "fixtures/case.md"), "changed\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "mixed markdown"]);
+    const decision = selectTests({
+      workdir: dir,
+      config,
+      map: readMap(path.join(dir, ".ci/test-select-map.json")),
+      eventName: "pull_request",
+      ref: "refs/pull/1/merge",
+      integrationBranch: "main",
+      baseSha: nextBase,
+    });
+    assert.equal(decision.mode, "full");
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("runs the full suite when .gitignore is mixed with a mapped change", () => {
+    const { dir, config } = preparedRepo();
+    fs.writeFileSync(path.join(dir, ".gitignore"), "*.pyc\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "gitignore"]);
+    writeMap(path.join(dir, ".ci/test-select-map.json"), buildMap(dir, config, {}));
+    const nextBase = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(path.join(dir, "pkg_a/__init__.py"), "def add(left, right):\n    return left + right\n");
+    fs.writeFileSync(path.join(dir, ".gitignore"), "*.pyc\n.cache/\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "mixed gitignore"]);
+    const decision = selectTests({
+      workdir: dir,
+      config,
+      map: readMap(path.join(dir, ".ci/test-select-map.json")),
+      eventName: "pull_request",
+      ref: "refs/pull/1/merge",
+      integrationBranch: "main",
+      baseSha: nextBase,
+    });
+    assert.equal(decision.mode, "full");
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("runs the full suite when a module imported transitively by conftest changes", () => {
+    const { dir } = preparedRepo();
+    fs.writeFileSync(path.join(dir, "pkg_a/helper.py"), "VALUE = 1\n");
+    fs.writeFileSync(path.join(dir, "pkg_a/mid.py"), "from pkg_a.helper import VALUE\n");
+    fs.writeFileSync(
+      path.join(dir, "tests/conftest.py"),
+      "import pytest\nfrom pkg_a.mid import VALUE\n\n@pytest.fixture\ndef shared():\n    return VALUE\n",
+    );
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "transitive helper"]);
+    const nextConfig = loadConfig(dir, ".ci/test-select.json");
+    writeMap(path.join(dir, ".ci/test-select-map.json"), buildMap(dir, nextConfig, {}));
+    const nextBase = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(path.join(dir, "pkg_a/helper.py"), "VALUE = 2\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "change helper"]);
+    const decision = selectTests({
+      workdir: dir,
+      config: nextConfig,
+      map: readMap(path.join(dir, ".ci/test-select-map.json")),
+      eventName: "pull_request",
+      ref: "refs/pull/1/merge",
+      integrationBranch: "main",
+      baseSha: nextBase,
+    });
+    assert.equal(decision.mode, "full");
+    assert.match(decision.reason, /conftest/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("runs the full suite when a mapped file is deleted", () => {
+    const { dir, config, base } = preparedRepo();
+    fs.unlinkSync(path.join(dir, "pkg_b/__init__.py"));
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "delete mapped"]);
+    const decision = selectTests({
+      workdir: dir,
+      config,
+      map: readMap(path.join(dir, ".ci/test-select-map.json")),
+      eventName: "pull_request",
+      ref: "refs/pull/1/merge",
+      integrationBranch: "main",
+      baseSha: base,
+    });
+    assert.equal(decision.mode, "full");
+    assert.match(decision.reason, /removed|missing/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   it("runs the full suite on push to the integration branch", () => {
     const { dir, config, base } = preparedRepo();
     const decision = selectTests({

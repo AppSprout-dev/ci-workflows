@@ -35,6 +35,15 @@ function readReuseConfig(filePath) {
   return raw;
 }
 
+/**
+ * @param {string} workdir
+ * @param {Record<string, unknown>} report
+ */
+function writeReport(workdir, report) {
+  const outputPath = path.resolve(workdir, "result-reuse.json");
+  fs.writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
+}
+
 async function run() {
   const mode = core.getInput("mode") || "lookup";
   const workdir = core.getInput("working-directory") || ".";
@@ -64,11 +73,41 @@ async function run() {
     fork,
   );
 
+  /**
+   * @param {{ skip: boolean, outcome: string, reason: string, reused_from_run?: string, key?: string }} decision
+   */
+  const finish = (decision) => {
+    core.setOutput("skip", decision.skip ? "true" : "false");
+    core.setOutput("outcome", decision.outcome);
+    core.setOutput("reason", decision.reason);
+    if (decision.reused_from_run) {
+      core.setOutput("reused-from-run", decision.reused_from_run);
+    }
+    if (decision.key) {
+      core.setOutput("key", decision.key);
+    }
+    writeReport(workdir, {
+      job: jobId,
+      mode,
+      outcome: decision.outcome,
+      reason: decision.reason,
+      skip: decision.skip,
+      key: decision.key || "",
+      reused_from_run: decision.reused_from_run || "",
+      repository: process.env.GITHUB_REPOSITORY || "",
+    });
+  };
+
   if (!eligible.eligible) {
-    core.setOutput("skip", "false");
-    core.setOutput("outcome", "ran");
-    core.setOutput("reason", eligible.reason);
+    finish({ skip: false, outcome: "ran", reason: eligible.reason });
     core.info(`result-reuse: ran; ${eligible.reason}`);
+    return;
+  }
+
+  const repository = process.env.GITHUB_REPOSITORY || "";
+  if (!repository) {
+    finish({ skip: false, outcome: "ran", reason: "repository identity is missing" });
+    core.info("result-reuse: ran; repository identity is missing");
     return;
   }
 
@@ -83,11 +122,12 @@ async function run() {
     ciWorkflowsSha: core.getInput("ci-workflows-sha") || process.env.GITHUB_SHA || "",
     envNames: Array.isArray(job.env) ? job.env : [],
     extra,
+    repository,
   });
-  core.setOutput("key", key.key);
 
   if (mode === "record") {
     if (fork) {
+      finish({ skip: false, outcome: "ran", reason: "fork pull requests do not write reuse records", key: key.key });
       core.info("result-reuse: fork pull requests do not write reuse records");
       return;
     }
@@ -102,15 +142,14 @@ async function run() {
         event: process.env.GITHUB_EVENT_NAME || "",
         ref: process.env.GITHUB_REF || "",
         created: new Date().toISOString(),
+        repository,
       },
       {
         junitPath: core.getInput("junit-path") || process.env.CI_JUNIT_PATH || "",
         workCountPath: core.getInput("work-count-path") || "",
       },
     );
-    core.setOutput("skip", "false");
-    core.setOutput("outcome", "ran");
-    core.setOutput("reason", "recorded passing result");
+    finish({ skip: false, outcome: "ran", reason: "recorded passing result", key: key.key });
     core.info(`result-reuse: recorded ${key.key}`);
     return;
   }
@@ -129,19 +168,18 @@ async function run() {
       workCountPath: core.getInput("work-count-path") || "",
     });
     if (!restored.ok) {
-      core.setOutput("skip", "false");
-      core.setOutput("outcome", "ran");
-      core.setOutput("reason", restored.reason);
+      finish({ skip: false, outcome: "ran", reason: restored.reason, key: key.key });
       core.info(`result-reuse: ran; ${restored.reason}`);
       return;
     }
   }
-  core.setOutput("skip", decision.skip ? "true" : "false");
-  core.setOutput("outcome", decision.outcome);
-  core.setOutput("reason", decision.reason);
-  if (decision.reused_from_run) {
-    core.setOutput("reused-from-run", decision.reused_from_run);
-  }
+  finish({
+    skip: decision.skip,
+    outcome: decision.outcome,
+    reason: decision.reason,
+    reused_from_run: decision.reused_from_run,
+    key: key.key,
+  });
   core.info(`result-reuse: ${decision.outcome}; ${decision.reason}`);
   await core.summary
     .addHeading("result-reuse", 2)
@@ -151,9 +189,24 @@ async function run() {
 
 if (require.main === require.cache[eval('__filename')]) {
   run().catch((err) => {
+    const workdir = core.getInput("working-directory") || ".";
     core.setOutput("skip", "false");
     core.setOutput("outcome", "ran");
     core.setOutput("reason", errorMessage(err));
+    try {
+      writeReport(workdir, {
+        job: core.getInput("job-id") || "",
+        mode: core.getInput("mode") || "lookup",
+        outcome: "ran",
+        reason: errorMessage(err),
+        skip: false,
+        key: "",
+        reused_from_run: "",
+        repository: process.env.GITHUB_REPOSITORY || "",
+      });
+    } catch {
+      // The job still runs. A missing report cannot skip work.
+    }
     core.info(`result-reuse: ran; ${errorMessage(err)}`);
   });
 }
@@ -340,9 +393,14 @@ function isForkPullRequest(eventName, env) {
 }
 
 /**
- * @param {{ jobId: string, command: string, args?: string[], inputs: string[], workdir: string, reuseConfigPath: string, workflowPath: string, ciWorkflowsSha: string, envNames?: string[], extra?: Record<string, unknown> }} input
+ * @param {{ jobId: string, command: string, args?: string[], inputs: string[], workdir: string, reuseConfigPath: string, workflowPath: string, ciWorkflowsSha: string, envNames?: string[], extra?: Record<string, unknown>, repository?: string, env?: NodeJS.ProcessEnv }} input
  */
 function computeReuseKey(input) {
+  const env = input.env || process.env;
+  const repository = String(input.repository || env.GITHUB_REPOSITORY || "");
+  if (!repository) {
+    throw new Error("repository identity is missing");
+  }
   const base = computeKey({
     jobId: input.jobId,
     command: input.command,
@@ -354,6 +412,8 @@ function computeReuseKey(input) {
     ciWorkflowsSha: input.ciWorkflowsSha,
     toolchains: detectToolchains(),
     envNames: input.envNames || [],
+    env,
+    repository,
   });
   if (!input.extra) {
     return base;
@@ -549,7 +609,7 @@ function gitBlobId(workdir, relPath) {
 }
 
 /**
- * @param {{ jobId: string, command: string, args?: string[], inputs: string[], workdir: string, reuseConfigPath: string, workflowPath: string, ciWorkflowsSha: string, toolchains?: Record<string, string>, envNames?: string[], env?: NodeJS.ProcessEnv, osName?: string, arch?: string, runnerImage?: string }} input
+ * @param {{ jobId: string, command: string, args?: string[], inputs: string[], workdir: string, reuseConfigPath: string, workflowPath: string, ciWorkflowsSha: string, toolchains?: Record<string, string>, envNames?: string[], env?: NodeJS.ProcessEnv, osName?: string, arch?: string, runnerImage?: string, repository?: string }} input
  */
 function computeKey(input) {
   /** @type {Record<string, string>} */
@@ -578,6 +638,7 @@ function computeKey(input) {
     os: input.osName || process.platform,
     arch: input.arch || process.arch,
     runner_image: input.runnerImage || env.ImageOS || env.RUNNER_OS || "",
+    repository: input.repository || env.GITHUB_REPOSITORY || "",
     env: declaredEnv,
   };
   return { key: sha256Canonical(payload), payload };

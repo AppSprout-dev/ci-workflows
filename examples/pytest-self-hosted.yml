@@ -22,7 +22,7 @@ jobs:
       test-command: python3 -m pytest -n auto --junitxml="$CI_JUNIT_PATH"
       toolchains: python-uv
       shell: bash
-      test-select: enforce
-      result-reuse: enforce
+      test-select: off
+      result-reuse: off
       integration-branch: main
       zero-work-guard: enforce

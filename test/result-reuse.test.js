@@ -46,6 +46,7 @@ describe("result reuse", () => {
       reuseConfigPath: ".ci/reuse.json",
       workflowPath: ".github/workflows/fast-gate.yml",
       ciWorkflowsSha: "abc",
+      repository: "example/app",
     });
     const junit = path.join(dir, "junit.xml");
     fs.writeFileSync(junit, "<testsuite tests=\"1\"><testcase name=\"ok\"/></testsuite>\n");
@@ -90,6 +91,7 @@ describe("result reuse", () => {
       reuseConfigPath: ".ci/reuse.json",
       workflowPath: ".github/workflows/fast-gate.yml",
       ciWorkflowsSha: "abc",
+      repository: "example/app",
     });
     saveSuccess(
       records,
@@ -132,5 +134,50 @@ describe("result reuse", () => {
       tampered: false,
     });
     assert.equal(decision.skip, false);
+  });
+
+  it("changes the key when the repository identity changes", () => {
+    const dir = repo();
+    const first = computeReuseKey({
+      jobId: "test",
+      command: "pytest",
+      inputs: ["app.py"],
+      workdir: dir,
+      reuseConfigPath: ".ci/reuse.json",
+      workflowPath: ".github/workflows/fast-gate.yml",
+      ciWorkflowsSha: "abc",
+      repository: "example/app",
+    });
+    const second = computeReuseKey({
+      jobId: "test",
+      command: "pytest",
+      inputs: ["app.py"],
+      workdir: dir,
+      reuseConfigPath: ".ci/reuse.json",
+      workflowPath: ".github/workflows/fast-gate.yml",
+      ciWorkflowsSha: "abc",
+      repository: "example/other",
+    });
+    assert.notEqual(first.key, second.key);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("refuses to compute a key without a repository identity", () => {
+    const dir = repo();
+    assert.throws(
+      () =>
+        computeReuseKey({
+          jobId: "test",
+          command: "pytest",
+          inputs: ["app.py"],
+          workdir: dir,
+          reuseConfigPath: ".ci/reuse.json",
+          workflowPath: ".github/workflows/fast-gate.yml",
+          ciWorkflowsSha: "abc",
+          env: {},
+        }),
+      /repository identity is missing/,
+    );
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });
