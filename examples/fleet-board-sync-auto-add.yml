@@ -1,4 +1,4 @@
-# First auto-add caller: DinoHunter.
+# Auto-add caller for repo-a.
 # Built-in project auto-add is not available here, so this caller sets auto-add.
 # Fork pull requests: keep this file on pull_request_target only when the job
 # never checks out pull request code. The shared workflow checks out only the

@@ -3,18 +3,23 @@ name: fleet-board-sync
 on:
   workflow_call:
     inputs:
+      config:
+        description: JSON board config. Empty reads the organization variable FLEET_BOARD_CONFIG.
+        required: false
+        type: string
+        default: ""
       auto-add:
         description: Add a newly opened or reopened issue or pull request when built-in auto-add is unavailable.
         required: false
         type: boolean
         default: false
       auto-add-skip:
-        description: JSON array of repository names already covered by built-in auto-add.
+        description: JSON array of repository names already covered by built-in auto-add. Empty uses the config skip list.
         required: false
         type: string
-        default: '["Petra","MeteorHunter","ci-workflows","Torquon-GB","GemHunter"]'
+        default: ""
       workstream-map:
-        description: JSON object or YAML mapping from repository name to Workstream option. Empty uses the default map.
+        description: JSON object or YAML mapping from repository name to Workstream option. Empty uses the config map.
         required: false
         type: string
         default: ""
@@ -52,6 +57,16 @@ jobs:
             echo "::error::fleet-board-sync: FLEET_PROJECT_TOKEN is missing. Pass the organization secret FLEET_PROJECT_TOKEN to this workflow."
             exit 1
           fi
+      - name: Require board config
+        env:
+          CONFIG: ${{ inputs.config }}
+          FLEET_BOARD_CONFIG: ${{ vars.FLEET_BOARD_CONFIG }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CONFIG}" ] && [ -z "${FLEET_BOARD_CONFIG}" ]; then
+            echo "::error::fleet-board-sync: board config is missing. Pass config JSON or set the organization variable FLEET_BOARD_CONFIG."
+            exit 1
+          fi
       - name: Check out the public workflow repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,10 +75,13 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             actions/fleet-board-sync
-      - name: Sync AppSprout Fleet from labels
+      - name: Sync the project board from labels
         uses: ./actions/fleet-board-sync
+        env:
+          FLEET_BOARD_CONFIG: ${{ vars.FLEET_BOARD_CONFIG }}
         with:
           token: ${{ secrets.FLEET_PROJECT_TOKEN }}
+          config: ${{ inputs.config }}
           auto-add: ${{ inputs.auto-add }}
           auto-add-skip: ${{ inputs.auto-add-skip }}
           workstream-map: ${{ inputs.workstream-map }}

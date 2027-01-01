@@ -1,5 +1,6 @@
-# Caller for label-driven AppSprout Fleet sync.
+# Caller for label-driven board sync.
 # Built-in auto-add already covers this repository, so auto-add stays false.
+# Board ids and the skip list come from vars.FLEET_BOARD_CONFIG.
 name: fleet-board-sync
 
 on:

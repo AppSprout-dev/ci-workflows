@@ -5,11 +5,9 @@ const core = require("../../../lib/action");
 const { errorMessage } = require("../../../lib/errors");
 const { parseBoolean } = require("../../../lib/validate");
 const {
-  DEFAULT_ORGANIZATION,
-  DEFAULT_PROJECT_NUMBER,
-  EXPECTED_PROJECT_ID,
+  CONFIG_VAR_NAME,
+  MISSING_CONFIG_MESSAGE,
   MISSING_TOKEN_MESSAGE,
-  defaultWorkstreamMap,
   loadWorkstreamMapFile,
   parseSkipList,
   parseWorkstreamMapText,
@@ -84,12 +82,12 @@ function targetFromEvent(eventPath) {
 
 /**
  * @param {string} raw
- * @returns {Record<string, string>}
+ * @returns {Record<string, string> | undefined}
  */
 function resolveWorkstreamMap(raw) {
   const text = textOf(raw);
   if (!text) {
-    return defaultWorkstreamMap();
+    return undefined;
   }
   if (fs.existsSync(text)) {
     return loadWorkstreamMapFile(text);
@@ -101,12 +99,27 @@ function resolveWorkstreamMap(raw) {
 }
 
 /**
+ * @param {string} raw
+ * @returns {string}
+ */
+function resolveConfigText(raw) {
+  const text = textOf(raw);
+  if (!text) {
+    return "";
+  }
+  if (fs.existsSync(text)) {
+    return fs.readFileSync(text, "utf8");
+  }
+  return text;
+}
+
+/**
  * @param {Record<string, string>} [cli]
  */
 async function run(cli = {}) {
   if (cli.help) {
     process.stdout.write(
-      "Usage: fleet-board-sync [--dry-run] [--auto-add] [--event-action opened] --owner OWNER --repo REPO --number N [--workstream-map PATH_OR_JSON]\n",
+      "Usage: fleet-board-sync [--dry-run] [--auto-add] [--event-action opened] --config JSON_OR_PATH --owner OWNER --repo REPO --number N [--workstream-map PATH_OR_JSON]\n",
     );
     return;
   }
@@ -119,17 +132,23 @@ async function run(cli = {}) {
     throw new Error(MISSING_TOKEN_MESSAGE);
   }
 
+  const config = resolveConfigText(
+    textOf(cli.config) ||
+      textOf(core.getInput("config")) ||
+      textOf(process.env[CONFIG_VAR_NAME]),
+  );
+  if (!config) {
+    throw new Error(MISSING_CONFIG_MESSAGE);
+  }
+
   const eventTarget = targetFromEvent(process.env.GITHUB_EVENT_PATH || "");
   const owner = textOf(cli.owner) || textOf(core.getInput("owner")) || (eventTarget && eventTarget.owner) || "";
   const repo = textOf(cli.repo) || textOf(core.getInput("repo")) || (eventTarget && eventTarget.repo) || "";
   const number = Number(
     textOf(cli.number) || textOf(core.getInput("number")) || (eventTarget && eventTarget.number) || 0,
   );
-  const organization =
-    textOf(cli.organization) || textOf(core.getInput("organization")) || DEFAULT_ORGANIZATION;
-  const projectNumber = Number(
-    textOf(cli["project-number"]) || textOf(core.getInput("project-number")) || DEFAULT_PROJECT_NUMBER,
-  );
+  const organization = textOf(cli.organization) || textOf(core.getInput("organization"));
+  const projectNumberText = textOf(cli["project-number"]) || textOf(core.getInput("project-number"));
   const dryRun = parseBoolean(
     textOf(cli["dry-run"]) || textOf(core.getInput("dry-run")) || "false",
     "dry-run",
@@ -140,9 +159,7 @@ async function run(cli = {}) {
     "auto-add",
     { defaultValue: false },
   );
-  const autoAddSkip = parseSkipList(
-    textOf(cli["auto-add-skip"]) || textOf(core.getInput("auto-add-skip")),
-  );
+  const autoAddSkipText = textOf(cli["auto-add-skip"]) || textOf(core.getInput("auto-add-skip"));
   const eventAction =
     textOf(cli["event-action"]) ||
     textOf(core.getInput("event-action")) ||
@@ -154,16 +171,16 @@ async function run(cli = {}) {
 
   const result = await syncFleetBoard({
     token,
-    organization,
-    projectNumber,
-    expectedProjectId: EXPECTED_PROJECT_ID,
+    config,
+    organization: organization || undefined,
+    projectNumber: projectNumberText ? Number(projectNumberText) : undefined,
     owner,
     repo,
     number,
     workstreamMap,
     dryRun,
     autoAdd,
-    autoAddSkip,
+    autoAddSkip: autoAddSkipText ? parseSkipList(autoAddSkipText) : undefined,
     eventAction,
     log: (message) => core.info(message),
   });
@@ -187,4 +204,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseArgs, resolveWorkstreamMap, run, targetFromEvent };
+module.exports = { parseArgs, resolveConfigText, resolveWorkstreamMap, run, targetFromEvent };

@@ -1,16 +1,43 @@
 # Fleet board sync
 
-Bots manage labels. This workflow keeps the organization project **AppSprout Fleet** (project number 6, node id `PVT_kwDOD5uUfs4BxyJo`) in sync from those labels.
+Bots manage labels. This workflow keeps an organization project in sync from those labels. Project id, field ids, option id maps, and the auto-add skip list come from caller config, not from this repository.
 
-The shared workflow is [`.github/workflows/fleet-board-sync.yml`](../.github/workflows/fleet-board-sync.yml). The action is [`actions/fleet-board-sync`](../actions/fleet-board-sync). Field and option ids are resolved by name at runtime. The ids in this repository are expected values, not the only lookup key.
+The shared workflow is [`.github/workflows/fleet-board-sync.yml`](../.github/workflows/fleet-board-sync.yml). The action is [`actions/fleet-board-sync`](../actions/fleet-board-sync). Field and option ids are resolved by name at runtime. Ids in the config are expected values, not the only lookup key.
 
 This workflow does not replace built-in project workflows. It never writes the Status field, never archives items, and never posts comments.
+
+## Board config
+
+Pass JSON as the workflow `config` input, or set the organization variable `FLEET_BOARD_CONFIG`. Defaults are empty. If both are missing, the job fails closed with a clear error.
+
+```json
+{
+  "organization": "example-org",
+  "projectNumber": 1,
+  "projectId": "PVT_xxx",
+  "projectTitle": "Fleet Board",
+  "fields": {
+    "needsJason": "PVTSSF_xxx",
+    "owner": "PVTSSF_yyy",
+    "workstream": "PVTSSF_zzz"
+  },
+  "options": {
+    "needsJason": { "Yes": "opt_yes", "No": "opt_no" },
+    "owner": { "OwnerA": "opt_ownera", "Jason": "opt_jason" },
+    "workstream": { "ProductA": "opt_producta" }
+  },
+  "autoAddSkip": ["repo-skip"],
+  "workstreamMap": { "repo-a": "ProductA" }
+}
+```
+
+`projectTitle` is optional. An empty `autoAddSkip` array is allowed. `workstreamMap` is optional; a caller can also pass `workstream-map`.
 
 ## Label rules
 
 - `hold` or `owner:jason`: ensure the issue or pull request is on the project (`addProjectV2ItemById`, idempotent) and set **Needs Jason** to Yes. When both labels are gone, set **Needs Jason** to No if the item is already on the project.
 - `owner:<bot>`: set **Owner** to the matching option. The label slug is mapped to a display name (`owner:chief-of-staff` → `Chief of Staff`, `owner:sbir` → `SBIR`) and matched case-insensitively. If no option matches, the action adds the option with `updateProjectV2Field` and keeps every existing option and id. When the last `owner:` label is removed, **Owner** is cleared.
-- **Workstream** comes from the repository name through a mapping file. The default map lives in [`actions/fleet-board-sync/defaults/workstream-map.json`](../actions/fleet-board-sync/defaults/workstream-map.json). A caller can pass `workstream-map` as JSON or a YAML mapping. Missing options are created. An unmapped repository leaves **Workstream** unchanged.
+- **Workstream** comes from the repository name through `workstreamMap` in the config, or through a caller `workstream-map` JSON or YAML mapping. Missing options are created. An unmapped repository leaves **Workstream** unchanged.
 
 Reads skip writes that would not change the current value.
 
@@ -18,9 +45,9 @@ Reads skip writes that would not change the current value.
 
 `auto-add` defaults to `false`. When a caller sets `auto-add: true`, a newly `opened` or `reopened` issue or pull request is added if it is not already on the project.
 
-Built-in auto-add already covers Petra, MeteorHunter, ci-workflows, Torquon-GB, and GemHunter. The default skip list is those five names. A caller in that list cannot add items twice through `auto-add`, even if it sets `auto-add: true`. Label-triggered adds for `hold` or `owner:jason` may still call `addProjectV2ItemById`, because that mutation is idempotent.
+Repositories that already have built-in auto-add belong on `autoAddSkip` in the config, or on the caller `auto-add-skip` input. A skip-list repository cannot add items twice through `auto-add`, even if it sets `auto-add: true`. Label-triggered adds for `hold` or `owner:jason` may still call `addProjectV2ItemById`, because that mutation is idempotent.
 
-DinoHunter is the first auto-add caller. See [examples/fleet-board-sync-auto-add.yml](../examples/fleet-board-sync-auto-add.yml).
+See [examples/fleet-board-sync-auto-add.yml](../examples/fleet-board-sync-auto-add.yml) for an auto-add caller such as `repo-a`.
 
 ## Caller example
 
@@ -47,7 +74,7 @@ jobs:
       FLEET_PROJECT_TOKEN: ${{ secrets.FLEET_PROJECT_TOKEN }}
 ```
 
-DinoHunter, the first auto-add caller:
+Auto-add caller for `repo-a`:
 
 ```yaml
 name: fleet-board-sync
@@ -116,7 +143,7 @@ A dry run needs the same read access: Projects Read, Issues Read, and Pull reque
 ## Dry run
 
 ```bash
-FLEET_PROJECT_TOKEN=... node actions/fleet-board-sync/src/index.js --dry-run --owner AppSprout-dev --repo ci-workflows --number 20
+FLEET_PROJECT_TOKEN=... FLEET_BOARD_CONFIG='{"organization":"example-org","projectNumber":1,"projectId":"PVT_xxx","fields":{"needsJason":"PVTSSF_xxx","owner":"PVTSSF_yyy","workstream":"PVTSSF_zzz"},"options":{"needsJason":{"Yes":"opt_yes","No":"opt_no"},"owner":{"OwnerA":"opt_ownera"},"workstream":{"ProductA":"opt_producta"}},"autoAddSkip":[]}' node actions/fleet-board-sync/src/index.js --dry-run --owner example-org --repo repo-a --number 20
 ```
 
 `--dry-run` prints intended mutations and does not write.

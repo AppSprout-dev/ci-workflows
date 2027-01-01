@@ -12,11 +12,9 @@ const core = __nccwpck_require__(536);
 const { errorMessage } = __nccwpck_require__(357);
 const { parseBoolean } = __nccwpck_require__(844);
 const {
-  DEFAULT_ORGANIZATION,
-  DEFAULT_PROJECT_NUMBER,
-  EXPECTED_PROJECT_ID,
+  CONFIG_VAR_NAME,
+  MISSING_CONFIG_MESSAGE,
   MISSING_TOKEN_MESSAGE,
-  defaultWorkstreamMap,
   loadWorkstreamMapFile,
   parseSkipList,
   parseWorkstreamMapText,
@@ -91,12 +89,12 @@ function targetFromEvent(eventPath) {
 
 /**
  * @param {string} raw
- * @returns {Record<string, string>}
+ * @returns {Record<string, string> | undefined}
  */
 function resolveWorkstreamMap(raw) {
   const text = textOf(raw);
   if (!text) {
-    return defaultWorkstreamMap();
+    return undefined;
   }
   if (fs.existsSync(text)) {
     return loadWorkstreamMapFile(text);
@@ -108,12 +106,27 @@ function resolveWorkstreamMap(raw) {
 }
 
 /**
+ * @param {string} raw
+ * @returns {string}
+ */
+function resolveConfigText(raw) {
+  const text = textOf(raw);
+  if (!text) {
+    return "";
+  }
+  if (fs.existsSync(text)) {
+    return fs.readFileSync(text, "utf8");
+  }
+  return text;
+}
+
+/**
  * @param {Record<string, string>} [cli]
  */
 async function run(cli = {}) {
   if (cli.help) {
     process.stdout.write(
-      "Usage: fleet-board-sync [--dry-run] [--auto-add] [--event-action opened] --owner OWNER --repo REPO --number N [--workstream-map PATH_OR_JSON]\n",
+      "Usage: fleet-board-sync [--dry-run] [--auto-add] [--event-action opened] --config JSON_OR_PATH --owner OWNER --repo REPO --number N [--workstream-map PATH_OR_JSON]\n",
     );
     return;
   }
@@ -126,17 +139,23 @@ async function run(cli = {}) {
     throw new Error(MISSING_TOKEN_MESSAGE);
   }
 
+  const config = resolveConfigText(
+    textOf(cli.config) ||
+      textOf(core.getInput("config")) ||
+      textOf(process.env[CONFIG_VAR_NAME]),
+  );
+  if (!config) {
+    throw new Error(MISSING_CONFIG_MESSAGE);
+  }
+
   const eventTarget = targetFromEvent(process.env.GITHUB_EVENT_PATH || "");
   const owner = textOf(cli.owner) || textOf(core.getInput("owner")) || (eventTarget && eventTarget.owner) || "";
   const repo = textOf(cli.repo) || textOf(core.getInput("repo")) || (eventTarget && eventTarget.repo) || "";
   const number = Number(
     textOf(cli.number) || textOf(core.getInput("number")) || (eventTarget && eventTarget.number) || 0,
   );
-  const organization =
-    textOf(cli.organization) || textOf(core.getInput("organization")) || DEFAULT_ORGANIZATION;
-  const projectNumber = Number(
-    textOf(cli["project-number"]) || textOf(core.getInput("project-number")) || DEFAULT_PROJECT_NUMBER,
-  );
+  const organization = textOf(cli.organization) || textOf(core.getInput("organization"));
+  const projectNumberText = textOf(cli["project-number"]) || textOf(core.getInput("project-number"));
   const dryRun = parseBoolean(
     textOf(cli["dry-run"]) || textOf(core.getInput("dry-run")) || "false",
     "dry-run",
@@ -147,9 +166,7 @@ async function run(cli = {}) {
     "auto-add",
     { defaultValue: false },
   );
-  const autoAddSkip = parseSkipList(
-    textOf(cli["auto-add-skip"]) || textOf(core.getInput("auto-add-skip")),
-  );
+  const autoAddSkipText = textOf(cli["auto-add-skip"]) || textOf(core.getInput("auto-add-skip"));
   const eventAction =
     textOf(cli["event-action"]) ||
     textOf(core.getInput("event-action")) ||
@@ -161,16 +178,16 @@ async function run(cli = {}) {
 
   const result = await syncFleetBoard({
     token,
-    organization,
-    projectNumber,
-    expectedProjectId: EXPECTED_PROJECT_ID,
+    config,
+    organization: organization || undefined,
+    projectNumber: projectNumberText ? Number(projectNumberText) : undefined,
     owner,
     repo,
     number,
     workstreamMap,
     dryRun,
     autoAdd,
-    autoAddSkip,
+    autoAddSkip: autoAddSkipText ? parseSkipList(autoAddSkipText) : undefined,
     eventAction,
     log: (message) => core.info(message),
   });
@@ -194,7 +211,7 @@ if (require.main === require.cache[eval('__filename')]) {
   });
 }
 
-module.exports = { parseArgs, resolveWorkstreamMap, run, targetFromEvent };
+module.exports = { parseArgs, resolveConfigText, resolveWorkstreamMap, run, targetFromEvent };
 
 
 /***/ },
@@ -349,55 +366,19 @@ module.exports = { errorMessage };
 const fs = __nccwpck_require__(24);
 const path = __nccwpck_require__(760);
 
-const DEFAULT_ORGANIZATION = "AppSprout-dev";
-const DEFAULT_PROJECT_NUMBER = 6;
-const DEFAULT_PROJECT_TITLE = "AppSprout Fleet";
-const EXPECTED_PROJECT_ID = "PVT_kwDOD5uUfs4BxyJo";
 const TOKEN_SECRET_NAME = "FLEET_PROJECT_TOKEN";
+const CONFIG_VAR_NAME = "FLEET_BOARD_CONFIG";
 const MISSING_TOKEN_MESSAGE =
   "fleet-board-sync: FLEET_PROJECT_TOKEN is missing. Pass the organization secret FLEET_PROJECT_TOKEN to this workflow. A fine-grained PAT needs organization Projects: Read and write, plus repository Issues: Read and Pull requests: Read on all organization repositories (Metadata: Read is required). A GitHub App needs organization Projects: Read and write, plus repository Issues: Read and Pull requests: Read, installed on all organization repositories.";
+const MISSING_CONFIG_MESSAGE =
+  "fleet-board-sync: board config is missing. Pass config JSON or set the organization variable FLEET_BOARD_CONFIG. The config must include organization, projectNumber, projectId, field ids, option id maps, and autoAddSkip.";
 
 const FIELD_NEEDS_JASON = "Needs Jason";
 const FIELD_OWNER = "Owner";
 const FIELD_WORKSTREAM = "Workstream";
 const FIELD_STATUS = "Status";
 const ALLOWED_WRITE_FIELDS = [FIELD_NEEDS_JASON, FIELD_OWNER, FIELD_WORKSTREAM];
-const DEFAULT_AUTO_ADD_SKIP = [
-  "Petra",
-  "MeteorHunter",
-  "ci-workflows",
-  "Torquon-GB",
-  "GemHunter",
-];
 const AUTO_ADD_ACTIONS = ["opened", "reopened"];
-
-/** @type {Record<string, string>} */
-const EXPECTED_FIELD_IDS = {
-  [FIELD_NEEDS_JASON]: "PVTSSF_lADOD5uUfs4BxyJozhvou_0",
-  [FIELD_OWNER]: "PVTSSF_lADOD5uUfs4BxyJozhvou_w",
-  [FIELD_WORKSTREAM]: "PVTSSF_lADOD5uUfs4BxyJozhvovBo",
-};
-
-const EXPECTED_NEEDS_JASON_OPTIONS = {
-  Yes: "38eca938",
-  No: "4550e501",
-};
-
-const EXPECTED_OWNER_OPTIONS = {
-  Petra: "b526d4a5",
-  SBIR: "193f1228",
-  "Chief of Staff": "d3cb4546",
-  Review: "8ad2acde",
-  Forge: "9f362ae4",
-  Ops: "6533a39f",
-  Jason: "f50fb514",
-};
-
-const EXPECTED_WORKSTREAM_OPTIONS = {
-  Petra: "4740f093",
-  "Fleet/CI": "d525e23e",
-  AppSprout: "e01b9409",
-};
 
 /** @type {Record<string, string>} */
 const OWNER_SLUG_DISPLAY = {
@@ -670,14 +651,14 @@ function assertWritableField(fieldName) {
  */
 function parseSkipList(raw) {
   if (raw == null || raw === "") {
-    return DEFAULT_AUTO_ADD_SKIP.slice();
+    return [];
   }
   if (Array.isArray(raw)) {
     return raw.map((entry) => textOf(entry)).filter(Boolean);
   }
   const text = textOf(raw);
   if (!text) {
-    return DEFAULT_AUTO_ADD_SKIP.slice();
+    return [];
   }
   if (text.startsWith("[")) {
     const parsed = JSON.parse(text);
@@ -723,10 +704,11 @@ function shouldAutoAdd(autoAdd, eventAction, repo, skipList) {
 /**
  * @param {string} fieldName
  * @param {string} resolvedId
+ * @param {Record<string, string>} expectedFieldIds
  * @param {(message: string) => void} log
  */
-function noteExpectedId(fieldName, resolvedId, log) {
-  const expected = EXPECTED_FIELD_IDS[fieldName];
+function noteExpectedId(fieldName, resolvedId, expectedFieldIds, log) {
+  const expected = expectedFieldIds[fieldName];
   if (expected && resolvedId !== expected) {
     log(
       `fleet-board-sync: field ${fieldName} resolved to ${resolvedId} (expected ${expected})`,
@@ -738,18 +720,11 @@ function noteExpectedId(fieldName, resolvedId, log) {
  * @param {string} fieldName
  * @param {string} optionName
  * @param {string} resolvedId
+ * @param {Record<string, Record<string, string>>} expectedOptionIds
  * @param {(message: string) => void} log
  */
-function noteExpectedOptionId(fieldName, optionName, resolvedId, log) {
-  /** @type {Record<string, string> | undefined} */
-  let expectedMap;
-  if (fieldName === FIELD_NEEDS_JASON) {
-    expectedMap = EXPECTED_NEEDS_JASON_OPTIONS;
-  } else if (fieldName === FIELD_OWNER) {
-    expectedMap = EXPECTED_OWNER_OPTIONS;
-  } else if (fieldName === FIELD_WORKSTREAM) {
-    expectedMap = EXPECTED_WORKSTREAM_OPTIONS;
-  }
+function noteExpectedOptionId(fieldName, optionName, resolvedId, expectedOptionIds, log) {
+  const expectedMap = expectedOptionIds[fieldName];
   if (!expectedMap) {
     return;
   }
@@ -759,6 +734,102 @@ function noteExpectedOptionId(fieldName, optionName, resolvedId, log) {
       `fleet-board-sync: option ${fieldName}/${optionName} resolved to ${resolvedId} (expected ${expected})`,
     );
   }
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} label
+ * @returns {Record<string, string>}
+ */
+function requireStringMap(value, label) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`fleet-board-sync: config.${label} must be an object of name to id`);
+  }
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const [key, mapped] of Object.entries(value)) {
+    const name = textOf(key);
+    const id = textOf(mapped);
+    if (name && id) {
+      out[name] = id;
+    }
+  }
+  return out;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {{
+ *   organization: string,
+ *   projectNumber: number,
+ *   projectId: string,
+ *   projectTitle: string,
+ *   fieldIds: Record<string, string>,
+ *   optionIds: Record<string, Record<string, string>>,
+ *   autoAddSkip: string[],
+ *   workstreamMap: Record<string, string>
+ * }}
+ */
+function parseBoardConfig(raw) {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return parseBoardConfig(JSON.stringify(raw));
+  }
+  const text = textOf(raw);
+  if (!text) {
+    throw new Error(MISSING_CONFIG_MESSAGE);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("fleet-board-sync: board config must be JSON");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(MISSING_CONFIG_MESSAGE);
+  }
+  const organization = textOf(parsed.organization);
+  const projectNumber = Number(parsed.projectNumber);
+  const projectId = textOf(parsed.projectId);
+  const projectTitle = textOf(parsed.projectTitle);
+  const fields = parsed.fields && typeof parsed.fields === "object" ? parsed.fields : null;
+  const options = parsed.options && typeof parsed.options === "object" ? parsed.options : null;
+  if (!organization || !Number.isInteger(projectNumber) || projectNumber <= 0 || !projectId) {
+    throw new Error(MISSING_CONFIG_MESSAGE);
+  }
+  if (!fields || !options) {
+    throw new Error(MISSING_CONFIG_MESSAGE);
+  }
+  const needsJason = fields.needsJason || fields["Needs Jason"] || {};
+  const owner = fields.owner || fields.Owner || {};
+  const workstream = fields.workstream || fields.Workstream || {};
+  const fieldIds = {
+    [FIELD_NEEDS_JASON]: textOf(needsJason.id || needsJason),
+    [FIELD_OWNER]: textOf(owner.id || owner),
+    [FIELD_WORKSTREAM]: textOf(workstream.id || workstream),
+  };
+  if (!fieldIds[FIELD_NEEDS_JASON] || !fieldIds[FIELD_OWNER] || !fieldIds[FIELD_WORKSTREAM]) {
+    throw new Error(MISSING_CONFIG_MESSAGE);
+  }
+  if (!Object.prototype.hasOwnProperty.call(parsed, "autoAddSkip")) {
+    throw new Error(MISSING_CONFIG_MESSAGE);
+  }
+  return {
+    organization,
+    projectNumber,
+    projectId,
+    projectTitle,
+    fieldIds,
+    optionIds: {
+      [FIELD_NEEDS_JASON]: requireStringMap(options.needsJason || options["Needs Jason"], "options.needsJason"),
+      [FIELD_OWNER]: requireStringMap(options.owner || options.Owner, "options.owner"),
+      [FIELD_WORKSTREAM]: requireStringMap(
+        options.workstream || options.Workstream,
+        "options.workstream",
+      ),
+    },
+    autoAddSkip: parseSkipList(parsed.autoAddSkip),
+    workstreamMap: parsed.workstreamMap ? normalizeWorkstreamMap(parsed.workstreamMap) : {},
+  };
 }
 
 /**
@@ -831,11 +902,7 @@ function loadWorkstreamMapFile(filePath) {
  * @returns {Record<string, string>}
  */
 function defaultWorkstreamMap() {
-  const filePath = __nccwpck_require__.ab + "workstream-map.json";
-  if (fs.existsSync(__nccwpck_require__.ab + "workstream-map.json")) {
-    return loadWorkstreamMapFile(__nccwpck_require__.ab + "workstream-map.json");
-  }
-  return { "ci-workflows": "Fleet/CI" };
+  return {};
 }
 
 /**
@@ -1029,6 +1096,7 @@ function currentValue(item, fieldName) {
  *   autoAdd?: boolean,
  *   autoAddSkip?: string[] | string,
  *   eventAction?: string,
+ *   config?: string | Record<string, unknown>,
  *   graphql?: (query: string, variables?: Record<string, unknown>) => Promise<any>,
  *   log?: (message: string) => void
  * }} input
@@ -1036,18 +1104,27 @@ function currentValue(item, fieldName) {
 async function syncFleetBoard(input) {
   const log = input.log || ((message) => process.stdout.write(`${message}\n`));
   const token = requireToken(input.token);
-  const organization = textOf(input.organization) || DEFAULT_ORGANIZATION;
-  const projectNumber = Number(input.projectNumber || DEFAULT_PROJECT_NUMBER);
-  const expectedProjectId = textOf(input.expectedProjectId) || EXPECTED_PROJECT_ID;
-  const expectedTitle = textOf(input.expectedProjectTitle) || DEFAULT_PROJECT_TITLE;
+  const config = parseBoardConfig(input.config);
+  const organization = textOf(input.organization) || config.organization;
+  const projectNumber = Number(input.projectNumber || config.projectNumber);
+  const expectedProjectId = textOf(input.expectedProjectId) || config.projectId;
+  const expectedTitle = textOf(input.expectedProjectTitle) || config.projectTitle;
   const owner = textOf(input.owner);
   const repo = textOf(input.repo);
   const number = Number(input.number);
   const dryRun = Boolean(input.dryRun);
   const autoAdd = Boolean(input.autoAdd);
-  const autoAddSkip = parseSkipList(input.autoAddSkip);
+  const autoAddSkip =
+    input.autoAddSkip == null || input.autoAddSkip === ""
+      ? config.autoAddSkip
+      : parseSkipList(input.autoAddSkip);
   const eventAction = textOf(input.eventAction);
-  const workstreamMap = input.workstreamMap || defaultWorkstreamMap();
+  const workstreamMap =
+    input.workstreamMap && Object.keys(input.workstreamMap).length
+      ? input.workstreamMap
+      : Object.keys(config.workstreamMap).length
+        ? config.workstreamMap
+        : defaultWorkstreamMap();
   if (!owner || !repo || !Number.isInteger(number) || number <= 0) {
     throw new Error("fleet-board-sync: owner, repo, and a positive issue or pull request number are required");
   }
@@ -1064,9 +1141,9 @@ async function syncFleetBoard(input) {
   const needsJasonField = findFieldByName(project.fields, FIELD_NEEDS_JASON);
   const ownerField = findFieldByName(project.fields, FIELD_OWNER);
   const workstreamField = findFieldByName(project.fields, FIELD_WORKSTREAM);
-  noteExpectedId(FIELD_NEEDS_JASON, needsJasonField.id, log);
-  noteExpectedId(FIELD_OWNER, ownerField.id, log);
-  noteExpectedId(FIELD_WORKSTREAM, workstreamField.id, log);
+  noteExpectedId(FIELD_NEEDS_JASON, needsJasonField.id, config.fieldIds, log);
+  noteExpectedId(FIELD_OWNER, ownerField.id, config.fieldIds, log);
+  noteExpectedId(FIELD_WORKSTREAM, workstreamField.id, config.fieldIds, log);
 
   let item =
     content.items.find((entry) => entry.projectId === project.id) || null;
@@ -1096,7 +1173,7 @@ async function syncFleetBoard(input) {
     assertWritableField(field.name);
     const existing = findOptionByName(field.options, optionName);
     if (existing) {
-      noteExpectedOptionId(field.name, existing.name, existing.id, log);
+      noteExpectedOptionId(field.name, existing.name, existing.id, config.optionIds, log);
       intents.push({
         kind: "set",
         projectId: project.id,
@@ -1291,17 +1368,14 @@ async function syncFleetBoard(input) {
 }
 
 module.exports = {
-  DEFAULT_ORGANIZATION,
-  DEFAULT_PROJECT_NUMBER,
-  DEFAULT_PROJECT_TITLE,
-  EXPECTED_PROJECT_ID,
   TOKEN_SECRET_NAME,
+  CONFIG_VAR_NAME,
   MISSING_TOKEN_MESSAGE,
+  MISSING_CONFIG_MESSAGE,
   FIELD_NEEDS_JASON,
   FIELD_OWNER,
   FIELD_WORKSTREAM,
   FIELD_STATUS,
-  DEFAULT_AUTO_ADD_SKIP,
   requireToken,
   needsJason,
   ownerSlugs,
@@ -1311,6 +1385,7 @@ module.exports = {
   loadWorkstreamMapFile,
   defaultWorkstreamMap,
   parseSkipList,
+  parseBoardConfig,
   shouldAutoAdd,
   assertWritableField,
   createGraphqlClient,

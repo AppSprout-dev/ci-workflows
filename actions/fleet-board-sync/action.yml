@@ -1,18 +1,22 @@
 name: fleet-board-sync
-description: Keep the AppSprout Fleet project in sync from issue and pull request labels.
+description: Keep an organization project in sync from issue and pull request labels.
 author: AppSprout-dev
 inputs:
   token:
     description: Token from the FLEET_PROJECT_TOKEN secret. Organization Projects read/write, repository Issues and Pull requests read.
     required: true
+  config:
+    description: JSON board config, or a path to that JSON. Empty reads the FLEET_BOARD_CONFIG environment variable. Must include organization, projectNumber, projectId, field ids, option id maps, and autoAddSkip.
+    required: false
+    default: ""
   organization:
-    description: Organization login that owns the project.
+    description: Organization login that owns the project. Empty uses the config value.
     required: false
-    default: AppSprout-dev
+    default: ""
   project-number:
-    description: Organization project number.
+    description: Organization project number. Empty uses the config value.
     required: false
-    default: "6"
+    default: ""
   owner:
     description: Repository owner. Empty reads the current event.
     required: false
@@ -26,7 +30,7 @@ inputs:
     required: false
     default: ""
   workstream-map:
-    description: JSON object, YAML mapping, or path mapping repository names to Workstream option names. Empty uses the default map.
+    description: JSON object, YAML mapping, or path mapping repository names to Workstream option names. Empty uses the config map.
     required: false
     default: ""
   dry-run:
@@ -38,7 +42,7 @@ inputs:
     required: false
     default: "false"
   auto-add-skip:
-    description: JSON array or comma-separated repository names that built-in auto-add already covers. Empty uses the default skip list.
+    description: JSON array or comma-separated repository names that built-in auto-add already covers. Empty uses the config skip list.
     required: false
     default: ""
   event-action:

@@ -5,15 +5,46 @@ const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const path = require("node:path");
 const {
+  MISSING_CONFIG_MESSAGE,
   MISSING_TOKEN_MESSAGE,
   FIELD_STATUS,
+  parseBoardConfig,
   syncFleetBoard,
   ownerDisplayName,
 } = require("../lib/fleet-board-sync");
 
 const ROOT = path.resolve(__dirname, "..");
-const PROJECT_ID = "PVT_kwDOD5uUfs4BxyJo";
+const PROJECT_ID = "PVT_xxx";
 const STATUS_FIELD_ID = "PVTSSF_status_must_never_be_written";
+const BOARD_CONFIG = {
+  organization: "example-org",
+  projectNumber: 1,
+  projectId: PROJECT_ID,
+  projectTitle: "Fleet Board",
+  fields: {
+    needsJason: "PVTSSF_needs_jason",
+    owner: "PVTSSF_owner",
+    workstream: "PVTSSF_workstream",
+  },
+  options: {
+    needsJason: { Yes: "opt_yes", No: "opt_no" },
+    owner: {
+      OwnerA: "opt_ownera",
+      SBIR: "opt_sbir",
+      "Chief of Staff": "opt_cos",
+      Review: "opt_review",
+      Forge: "opt_forge",
+      Ops: "opt_ops",
+      Jason: "opt_jason",
+    },
+    workstream: {
+      ProductA: "opt_producta",
+      "Fleet/CI": "opt_fleetci",
+    },
+  },
+  autoAddSkip: ["repo-skip"],
+  workstreamMap: { "repo-a": "Fleet/CI", "repo-b": "ProductA" },
+};
 
 /**
  * @typedef {{ id: string, name: string, color: string, description: string }} Option
@@ -27,31 +58,27 @@ function option(id, name) {
 function createWorld(overrides = {}) {
   const fields = {
     needsJason: {
-      id: "PVTSSF_lADOD5uUfs4BxyJozhvou_0",
+      id: "PVTSSF_needs_jason",
       name: "Needs Jason",
-      options: [option("38eca938", "Yes"), option("4550e501", "No")],
+      options: [option("opt_yes", "Yes"), option("opt_no", "No")],
     },
     owner: {
-      id: "PVTSSF_lADOD5uUfs4BxyJozhvou_w",
+      id: "PVTSSF_owner",
       name: "Owner",
       options: [
-        option("b526d4a5", "Petra"),
-        option("193f1228", "SBIR"),
-        option("d3cb4546", "Chief of Staff"),
-        option("8ad2acde", "Review"),
-        option("9f362ae4", "Forge"),
-        option("6533a39f", "Ops"),
-        option("f50fb514", "Jason"),
+        option("opt_ownera", "OwnerA"),
+        option("opt_sbir", "SBIR"),
+        option("opt_cos", "Chief of Staff"),
+        option("opt_review", "Review"),
+        option("opt_forge", "Forge"),
+        option("opt_ops", "Ops"),
+        option("opt_jason", "Jason"),
       ],
     },
     workstream: {
-      id: "PVTSSF_lADOD5uUfs4BxyJozhvovBo",
+      id: "PVTSSF_workstream",
       name: "Workstream",
-      options: [
-        option("4740f093", "Petra"),
-        option("d525e23e", "Fleet/CI"),
-        option("e01b9409", "AppSprout"),
-      ],
+      options: [option("opt_producta", "ProductA"), option("opt_fleetci", "Fleet/CI")],
     },
     status: {
       id: STATUS_FIELD_ID,
@@ -63,8 +90,8 @@ function createWorld(overrides = {}) {
   const world = {
     labels: overrides.labels || [],
     contentId: overrides.contentId || "I_test",
-    repo: overrides.repo || "ci-workflows",
-    owner: overrides.owner || "AppSprout-dev",
+    repo: overrides.repo || "repo-a",
+    owner: overrides.owner || "example-org",
     number: overrides.number || 20,
     onProject: Boolean(overrides.onProject),
     itemId: overrides.itemId || "PVTI_item",
@@ -84,7 +111,7 @@ function createWorld(overrides = {}) {
         organization: {
           projectV2: {
             id: PROJECT_ID,
-            title: "AppSprout Fleet",
+            title: "Fleet Board",
             fields: {
               nodes: Object.values(world.fields),
             },
@@ -201,12 +228,12 @@ function createWorld(overrides = {}) {
 function sync(world, extra = {}) {
   return syncFleetBoard({
     token: "test-token",
+    config: BOARD_CONFIG,
     owner: world.owner,
     repo: world.repo,
     number: world.number,
     graphql: world.graphql,
     log: () => {},
-    workstreamMap: { "ci-workflows": "Fleet/CI", DinoHunter: "AppSprout" },
     ...extra,
   });
 }
@@ -222,9 +249,49 @@ function assertNoStatusMutation(world) {
 
 describe("fleet-board-sync", () => {
   it("maps owner slugs to display names", () => {
-    assert.equal(ownerDisplayName("petra"), "Petra");
+    assert.equal(ownerDisplayName("ownera"), "Ownera");
     assert.equal(ownerDisplayName("sbir"), "SBIR");
     assert.equal(ownerDisplayName("chief-of-staff"), "Chief of Staff");
+  });
+
+  it("fails closed when the board config is missing", async () => {
+    assert.throws(() => parseBoardConfig(""), (err) => {
+      assert.equal(err.message, MISSING_CONFIG_MESSAGE);
+      return true;
+    });
+    await assert.rejects(
+      () =>
+        syncFleetBoard({
+          token: "test-token",
+          owner: "example-org",
+          repo: "repo-a",
+          number: 20,
+        }),
+      (err) => {
+        assert.equal(err.message, MISSING_CONFIG_MESSAGE);
+        return true;
+      },
+    );
+
+    const cli = spawnSync(
+      process.execPath,
+      [
+        path.join(ROOT, "actions/fleet-board-sync/src/index.js"),
+        "--dry-run",
+        "--owner",
+        "example-org",
+        "--repo",
+        "repo-a",
+        "--number",
+        "20",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, FLEET_PROJECT_TOKEN: "test-token", FLEET_BOARD_CONFIG: "" },
+      },
+    );
+    assert.notEqual(cli.status, 0);
+    assert.match(cli.stderr, /board config is missing/);
   });
 
   it("adds the item and sets Needs Jason Yes when hold is present", async () => {
@@ -253,14 +320,14 @@ describe("fleet-board-sync", () => {
   });
 
   it("sets Owner from owner:<bot> and clears it when no owner label remains", async () => {
-    const setWorld = createWorld({ labels: ["owner:petra"], onProject: true });
+    const setWorld = createWorld({ labels: ["owner:ownera"], onProject: true });
     await sync(setWorld);
-    assert.equal(setWorld.values.Owner, "Petra");
+    assert.equal(setWorld.values.Owner, "OwnerA");
 
     const clearWorld = createWorld({
       labels: [],
       onProject: true,
-      values: { Owner: "Petra", "Needs Jason": "No", Workstream: "Fleet/CI" },
+      values: { Owner: "OwnerA", "Needs Jason": "No", Workstream: "Fleet/CI" },
     });
     await sync(clearWorld);
     assert.equal(clearWorld.values.Owner, undefined);
@@ -306,8 +373,8 @@ describe("fleet-board-sync", () => {
       () =>
         syncFleetBoard({
           token: "",
-          owner: "AppSprout-dev",
-          repo: "ci-workflows",
+          owner: "example-org",
+          repo: "repo-a",
           number: 20,
         }),
       (err) => {
@@ -322,9 +389,9 @@ describe("fleet-board-sync", () => {
         path.join(ROOT, "actions/fleet-board-sync/src/index.js"),
         "--dry-run",
         "--owner",
-        "AppSprout-dev",
+        "example-org",
         "--repo",
-        "ci-workflows",
+        "repo-a",
         "--number",
         "20",
       ],
@@ -351,32 +418,30 @@ describe("fleet-board-sync", () => {
   });
 
   it("does not auto-add when auto-add is false", async () => {
-    const world = createWorld({ labels: [], repo: "DinoHunter" });
+    const world = createWorld({ labels: [], repo: "repo-b" });
     await sync(world, { autoAdd: false, eventAction: "opened" });
     assert.equal(world.mutations.length, 0);
     assert.equal(world.onProject, false);
   });
 
-  it("auto-adds a newly opened DinoHunter issue when auto-add is true", async () => {
-    const world = createWorld({ labels: [], repo: "DinoHunter" });
+  it("auto-adds a newly opened repo-b issue when auto-add is true", async () => {
+    const world = createWorld({ labels: [], repo: "repo-b" });
     await sync(world, { autoAdd: true, eventAction: "opened" });
     assert.equal(world.mutations[0].name, "addProjectV2ItemById");
-    assert.equal(world.values.Workstream, "AppSprout");
+    assert.equal(world.values.Workstream, "ProductA");
     assert.equal(world.values["Needs Jason"], "No");
     assertNoStatusMutation(world);
   });
 
   it("does not auto-add skip-list repositories even when auto-add is true", async () => {
-    for (const repo of ["Petra", "MeteorHunter", "ci-workflows", "Torquon-GB", "GemHunter"]) {
-      const world = createWorld({ labels: [], repo });
-      await sync(world, { autoAdd: true, eventAction: "opened" });
-      assert.equal(world.mutations.length, 0, repo);
-      assert.equal(world.onProject, false, repo);
-    }
+    const world = createWorld({ labels: [], repo: "repo-skip" });
+    await sync(world, { autoAdd: true, eventAction: "opened" });
+    assert.equal(world.mutations.length, 0);
+    assert.equal(world.onProject, false);
   });
 
   it("still adds skip-list items for hold because add is idempotent", async () => {
-    const world = createWorld({ labels: ["hold"], repo: "ci-workflows" });
+    const world = createWorld({ labels: ["hold"], repo: "repo-skip" });
     await sync(world, { autoAdd: true, eventAction: "opened" });
     assert.equal(world.mutations[0].name, "addProjectV2ItemById");
     assertNoStatusMutation(world);
@@ -393,7 +458,7 @@ describe("fleet-board-sync", () => {
       }),
       createWorld({ labels: ["owner:forge"], onProject: true, values: { Status: "Todo" } }),
       createWorld({ labels: ["owner:brand-new"], onProject: true }),
-      createWorld({ labels: [], repo: "DinoHunter" }),
+      createWorld({ labels: [], repo: "repo-b" }),
     ];
     await sync(worlds[0]);
     await sync(worlds[1]);
