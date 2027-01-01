@@ -176,13 +176,36 @@ describe("v0 moves forward only", () => {
   });
 
   it("resolves v0 to the release tag on that commit", () => {
-    const current = currentV0Release();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v0-checkout-"));
+    const shallow = path.join(dir, "shallow");
+    const cloned = spawnSync(
+      "git",
+      ["clone", "--depth", "1", "--no-tags", `file://${ROOT}`, shallow],
+      { encoding: "utf8" },
+    );
+    assert.equal(cloned.status, 0, cloned.stderr || cloned.stdout);
+    assert.equal(
+      spawnSync("git", ["rev-parse", "--is-shallow-repository"], { cwd: shallow, encoding: "utf8" }).stdout.trim(),
+      "true",
+    );
+    assert.equal(spawnSync("git", ["tag"], { cwd: shallow, encoding: "utf8" }).stdout.trim(), "");
+    assert.notEqual(
+      spawnSync("git", ["rev-parse", "--verify", "v0^{commit}"], { cwd: shallow, encoding: "utf8" }).status,
+      0,
+    );
+    const current = currentV0Release(shallow);
     assert.match(current, /^v\d+\.\d+\.\d+$/);
+    assert.equal(
+      spawnSync("git", ["rev-parse", "--verify", "v0^{commit}"], { cwd: shallow, encoding: "utf8" }).status,
+      0,
+    );
     const refused = spawnSync(process.execPath, [path.join(ROOT, "tools/move-v0.js"), "v0.0.0"], {
       encoding: "utf8",
+      cwd: shallow,
       env: { ...process.env, CURRENT_V0_RELEASE: "" },
     });
     assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, /lower release v0.0.0/);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

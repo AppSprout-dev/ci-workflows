@@ -14,7 +14,7 @@ Release cargo target slots at job end, count cargo tests for the zero-work guard
 - `shadow-reuse` hashes the same `extra-json` object as `result-reuse`, including the empty object when the input is unset. The same declared inputs now produce the same key.
 - `fast-gate.yml` and `nightly.yml` accept `light-runs-on`. Light jobs use it when set and fall back to `runs-on` when it is empty. The default is empty, so a caller that leaves it unset keeps today's runner choice. Test, build, and static-check jobs stay on `runs-on`.
 - Unrecognized mode values fail closed with a clear error. `result-reuse` `mode` and `reuse-mode`, `test-select` `select-mode` and `phase`, `zero-work-guard`, `work-count` `mode`, `kind`, and `runner-kind`, and the other enum inputs no longer fall back to a default or a real lookup.
-- Moving `v0` is forward-only. `tools/move-v0.js` refuses to point `v0` at a lower semantic version than its current target. See [RELEASING.md](RELEASING.md).
+- Moving `v0` is forward-only. `tools/move-v0.js` refuses to point `v0` at a lower semantic version than its current target. If `v0` is missing from a shallow tagless checkout, the helper fetches tags and still fails closed when the current release cannot be resolved. See [RELEASING.md](RELEASING.md).
 - Self-test job lookups paginate past the first 100 jobs.
 - Plant ids must be 1-64 characters from `[A-Za-z0-9._-]`. A parallel planted-failures catalog may list at most 256 plants.
 - Reusable `planted-failures.yml` runs as one job by default. `parallel: true` opts into the per-plant matrix used by this repository's GitHub-hosted self-tests.
