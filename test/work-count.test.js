@@ -73,6 +73,20 @@ describe("work-count action", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it("counts cargo libtest output when JUnit is missing", () => {
+    const dir = tempDir();
+    const { count } = countWork({
+      job: "test",
+      junitPath: path.join(dir, "missing.xml"),
+      runnerOutputPath: path.join(FIXTURES, "cargo-zero.txt"),
+      runnerKind: "cargo",
+      outputPath: path.join(dir, "work-count-test.json"),
+    });
+    assert.equal(count.status, "counted");
+    assert.equal(count.executed, 0);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   it("runs the bundled action on this platform", () => {
     const dir = tempDir();
     const outputPath = path.join(dir, "work-count-test.json");

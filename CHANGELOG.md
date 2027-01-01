@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.3
+
+Release cargo target slots at job end, count cargo tests for the zero-work guard, and cap .NET parallelism with `max-workers`.
+
+- `actions/runner-env` releases the claimed cargo target slot in a post step when the job ends. Callers do not add a release step. Sequential jobs reuse the lowest free slot, so a warm `target/` is kept. Concurrent jobs still claim separate slots. If the job crashes before the post step, the v0.4.2 dead-owner expiry still drops a stale claim.
+- `actions/work-count` counts cargo libtest output by summing every `test result:` line across test binaries. Zero executed tests count as zero. cargo-nextest JUnit is accepted through the existing JUnit path. `fast-gate` captures test output when `zero-work-guard` is on so a cargo caller does not need a JUnit file.
+- `max-workers` also sets `DOTNET_PROCESSOR_COUNT`, which caps `dotnet build` and `dotnet test` parallelism. The default stays empty, so a caller that leaves it unset keeps today's thread defaults.
+- Cargo test selection keeps the caller's original quoting when it rewrites `--workspace`. A double-quoted `"$FILTER"` still expands; a single-quoted `'$FILTER'` stays literal.
+- A cargo target claim stays live for the job even when `Runner.Worker` is not an ancestor of setup. The post step still releases the slot at job end. Crash recovery still expires a claim whose owner is gone.
+- A v0.4.1 pid-less claim is released when no matching runner worker is live. If that cannot be proved, the claim stays until the previous 6-hour age limit, so a live slot is not stolen.
+
+The maintainer tags `v0.4.3` and moves `v0` after review. This change does not create those tags.
+
 ## 0.4.2
 
 Report mode for affected-test selection and result reuse, so a caller can collect evidence before enforce.

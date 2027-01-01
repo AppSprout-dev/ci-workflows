@@ -38,7 +38,7 @@ jobs:
       - name: actionlint
         run: actionlint -color
       - name: shellcheck
-        run: shellcheck -x actions/runner-env/setup.sh actions/runner-env/local-cache.sh actions/runner-env/release-cache.sh test/runner-env.sh test/runner-env-rustup-proxies.sh test/runner-env-dotnet-guards.sh tools/run-selected-tests.sh
+        run: shellcheck -x actions/runner-env/setup.sh actions/runner-env/local-cache.sh actions/runner-env/release-cache.sh test/runner-env.sh test/runner-env-rustup-proxies.sh test/runner-env-dotnet-guards.sh tools/run-selected-tests.sh tools/capture-test-output.sh
       - name: Install PowerShell and PSScriptAnalyzer
         run: |
           set -euo pipefail
@@ -95,6 +95,7 @@ jobs:
               'actions/runner-env/setup.ps1',
               'actions/runner-env/local-cache.ps1',
               'actions/runner-env/release-cache.ps1',
+              'tools/capture-test-output.ps1',
               'test/runner-env.ps1',
               'test/runner-env-windows-powershell.ps1',
               'test/runner-env-keep-dotnet.ps1',

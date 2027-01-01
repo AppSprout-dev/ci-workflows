@@ -57,60 +57,136 @@ function Get-UnixParentPid {
     return 0
 }
 
-function Get-ClaimOwnerPid {
+function Test-RunnerWorkerProcess {
+    param([int]$ProcessId)
+    if (Test-Path -LiteralPath '/proc') {
+        $cmdPath = "/proc/{0}/cmdline" -f $ProcessId
+        if (-not (Test-Path -LiteralPath $cmdPath)) { return $false }
+        $cmd = [IO.File]::ReadAllText($cmdPath).Replace([char]0, ' ')
+        return [bool]($cmd -match 'Runner\.Worker|runner\.worker')
+    }
+    try {
+        $proc = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId={0}" -f $ProcessId) -ErrorAction Stop
+        return [bool]($proc -and ([string]$proc.Name -match 'Runner\.Worker'))
+    } catch {
+        return $false
+    }
+}
+
+function Find-RunnerWorkerAncestor {
     $currentId = $PID
     $seen = @{}
     if (Test-Path -LiteralPath '/proc') {
         while ($currentId -gt 1 -and -not $seen.ContainsKey($currentId)) {
             $seen[$currentId] = $true
-            $cmdPath = "/proc/{0}/cmdline" -f $currentId
-            if (Test-Path -LiteralPath $cmdPath) {
-                $cmd = [IO.File]::ReadAllText($cmdPath).Replace([char]0, ' ')
-                if ($cmd -match 'Runner\.Worker|runner\.worker') {
-                    return [int]$currentId
-                }
-            }
+            if (Test-RunnerWorkerProcess -ProcessId $currentId) { return [int]$currentId }
             $parent = Get-UnixParentPid -ProcessId $currentId
             if ($parent -le 1) { break }
             $currentId = $parent
         }
-    } else {
-        while ($currentId -gt 0 -and -not $seen.ContainsKey($currentId)) {
-            $seen[$currentId] = $true
-            $proc = $null
-            try {
-                $proc = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId={0}" -f $currentId) -ErrorAction Stop
-            } catch {
-                break
-            }
-            if ($null -eq $proc) { break }
-            if ([string]$proc.Name -match 'Runner\.Worker') {
-                return [int]$proc.ProcessId
-            }
-            if (-not $proc.ParentProcessId -or [int]$proc.ParentProcessId -le 0) { break }
-            $currentId = [int]$proc.ParentProcessId
-        }
+        return 0
+    }
+    while ($currentId -gt 0 -and -not $seen.ContainsKey($currentId)) {
+        $seen[$currentId] = $true
+        $proc = $null
         try {
-            $self = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId={0}" -f $PID) -ErrorAction Stop
-            if ($self -and $self.ParentProcessId -gt 0) {
-                return [int]$self.ParentProcessId
-            }
+            $proc = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId={0}" -f $currentId) -ErrorAction Stop
         } catch {
+            break
         }
+        if ($null -eq $proc) { break }
+        if ([string]$proc.Name -match 'Runner\.Worker') {
+            return [int]$proc.ProcessId
+        }
+        if (-not $proc.ParentProcessId -or [int]$proc.ParentProcessId -le 0) { break }
+        $currentId = [int]$proc.ParentProcessId
+    }
+    return 0
+}
+
+function Find-RunnerWorkerForRun {
+    param([string]$RunId)
+    if ([string]::IsNullOrWhiteSpace($RunId)) { return 0 }
+    if (Test-Path -LiteralPath '/proc') {
+        foreach ($dir in Get-ChildItem -LiteralPath '/proc' -Directory -ErrorAction SilentlyContinue) {
+            $pidValue = 0
+            if (-not [int]::TryParse($dir.Name, [ref]$pidValue)) { continue }
+            if (-not (Test-RunnerWorkerProcess -ProcessId $pidValue)) { continue }
+            $envPath = Join-Path $dir.FullName 'environ'
+            if (-not (Test-Path -LiteralPath $envPath)) { continue }
+            $text = [IO.File]::ReadAllText($envPath).Replace([char]0, "`n")
+            if ($text -split "`n" -contains ("GITHUB_RUN_ID={0}" -f $RunId)) {
+                return $pidValue
+            }
+        }
+        return 0
+    }
+    return 0
+}
+
+function Get-LegacyRunWorkerState {
+    param([string]$RunId)
+    # 0 = matching Worker live, 1 = scan completed and none matched, 2 = cannot prove gone
+    if ([string]::IsNullOrWhiteSpace($RunId) -or $RunId -notmatch '^[0-9]+$') { return 2 }
+    if (Test-Path -LiteralPath '/proc') {
+        $sawWorker = $false
+        $inspected = $false
+        foreach ($dir in Get-ChildItem -LiteralPath '/proc' -Directory -ErrorAction SilentlyContinue) {
+            $pidValue = 0
+            if (-not [int]::TryParse($dir.Name, [ref]$pidValue)) { continue }
+            if (-not (Test-RunnerWorkerProcess -ProcessId $pidValue)) { continue }
+            $sawWorker = $true
+            $envPath = Join-Path $dir.FullName 'environ'
+            if (-not (Test-Path -LiteralPath $envPath)) { continue }
+            $inspected = $true
+            $text = [IO.File]::ReadAllText($envPath).Replace([char]0, "`n")
+            if ($text -split "`n" -contains ("GITHUB_RUN_ID={0}" -f $RunId)) { return 0 }
+        }
+        if ($sawWorker -and -not $inspected) { return 2 }
+        return 1
     }
     try {
-        $selfProc = Get-Process -Id $PID -ErrorAction Stop
-        if ($selfProc.Parent -and $selfProc.Parent.Id -gt 0) {
-            return [int]$selfProc.Parent.Id
-        }
+        $workers = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='Runner.Worker.exe'" -ErrorAction Stop)
+        if ($workers.Count -gt 0) { return 2 }
+        return 1
     } catch {
+        return 2
+    }
+}
+
+function Start-ClaimHolder {
+    param([string]$Claim)
+    $escaped = $Claim.Replace("'", "''")
+    $command = "while (Test-Path -LiteralPath '$escaped') { Start-Sleep -Milliseconds 200 }"
+    $exe = 'pwsh'
+    try {
+        $null = Get-Command pwsh -ErrorAction Stop
+    } catch {
+        $exe = 'powershell.exe'
+    }
+    $started = Start-Process -FilePath $exe -ArgumentList @('-NoProfile', '-Command', $command) -PassThru
+    Set-Content -LiteralPath (Join-Path $Claim 'holder') -Value ([string]$started.Id) -Encoding ascii
+    return [int]$started.Id
+}
+
+function Get-ClaimOwnerPid {
+    param([string]$Claim = '')
+    $ancestor = Find-RunnerWorkerAncestor
+    if ($ancestor -gt 0) { return [int]$ancestor }
+    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_ID)) {
+        $matched = Find-RunnerWorkerForRun -RunId $env:GITHUB_RUN_ID
+        if ($matched -gt 0) { return [int]$matched }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Claim) -and (Test-Path -LiteralPath $Claim)) {
+        return (Start-ClaimHolder -Claim $Claim)
     }
     return $PID
 }
 
 function Get-ClaimOwnerLine {
+    param([string]$Claim = '')
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    $ownerPid = Get-ClaimOwnerPid
+    $ownerPid = Get-ClaimOwnerPid -Claim $Claim
     $start = Get-ProcessStartId -ProcessId $ownerPid
     if ([string]::IsNullOrWhiteSpace($start)) { $start = '0' }
     $run = if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'local' }
@@ -139,6 +215,10 @@ function Test-OwnerLive {
             }
         }
     }
+    $runId = if ($parts.Length -ge 1) { [string]$parts[0] } else { '' }
+    $workerState = Get-LegacyRunWorkerState -RunId $runId
+    if ($workerState -eq 0) { return $true }
+    if ($workerState -eq 1) { return $false }
     if ($parts.Length -ge 3) {
         $started = 0
         [void][int64]::TryParse($parts[2], [ref]$started)
@@ -182,7 +262,7 @@ function Write-ScratchOwner {
     if (-not (Test-Path -LiteralPath $Scratch)) {
         New-Item -ItemType Directory -Path $Scratch | Out-Null
     }
-    Set-Content -LiteralPath (Join-Path $Scratch 'owner') -Value (Get-ClaimOwnerLine) -Encoding ascii
+    Set-Content -LiteralPath (Join-Path $Scratch 'owner') -Value (Get-ClaimOwnerLine -Claim $Scratch) -Encoding ascii
 }
 
 function Test-SlotClaimed {
@@ -215,14 +295,14 @@ function Claim-TargetSlot {
         $claim = Join-Path $claims ("slot-{0}" -f $i)
         try {
             New-Item -ItemType Directory -Path $claim -ErrorAction Stop | Out-Null
-            Set-Content -LiteralPath (Join-Path $claim 'owner') -Value (Get-ClaimOwnerLine) -Encoding ascii
+            Set-Content -LiteralPath (Join-Path $claim 'owner') -Value (Get-ClaimOwnerLine -Claim $claim) -Encoding ascii
             return [string]$i
         } catch {
             if ((Test-Path -LiteralPath $claim) -and -not (Test-OwnerLive -OwnerFile (Join-Path $claim 'owner'))) {
                 Remove-Item -LiteralPath $claim -Recurse -Force -ErrorAction SilentlyContinue
                 try {
                     New-Item -ItemType Directory -Path $claim -ErrorAction Stop | Out-Null
-                    Set-Content -LiteralPath (Join-Path $claim 'owner') -Value (Get-ClaimOwnerLine) -Encoding ascii
+                    Set-Content -LiteralPath (Join-Path $claim 'owner') -Value (Get-ClaimOwnerLine -Claim $claim) -Encoding ascii
                     return [string]$i
                 } catch {
                 }
@@ -236,8 +316,21 @@ function Claim-TargetSlot {
     if (-not (Test-Path -LiteralPath $overflowClaim)) {
         New-Item -ItemType Directory -Path $overflowClaim | Out-Null
     }
-    Set-Content -LiteralPath (Join-Path $overflowClaim 'owner') -Value (Get-ClaimOwnerLine) -Encoding ascii
+    Set-Content -LiteralPath (Join-Path $overflowClaim 'owner') -Value (Get-ClaimOwnerLine -Claim $overflowClaim) -Encoding ascii
     return $overflow
+}
+
+function Stop-ClaimHolder {
+    param([string]$Claim)
+    $holderFile = Join-Path $Claim 'holder'
+    if (-not (Test-Path -LiteralPath $holderFile)) { return }
+    $ownerPid = 0
+    $text = (Get-Content -LiteralPath $holderFile -Raw).Trim()
+    if (-not [int]::TryParse($text, [ref]$ownerPid) -or $ownerPid -le 1) { return }
+    try {
+        Stop-Process -Id $ownerPid -Force -ErrorAction SilentlyContinue
+    } catch {
+    }
 }
 
 function Release-TargetSlot {
@@ -246,6 +339,7 @@ function Release-TargetSlot {
     if ($Slot -match '^[0-3]$') {
         $claim = Join-Path $CacheRoot ("target-claims/slot-{0}" -f $Slot)
         if (Test-Path -LiteralPath $claim) {
+            Stop-ClaimHolder -Claim $claim
             Remove-Item -LiteralPath $claim -Recurse -Force
         }
         return
@@ -257,6 +351,7 @@ function Release-TargetSlot {
         }
         $claim = Join-Path $CacheRoot ("target-claims/{0}" -f $Slot)
         if (Test-Path -LiteralPath $claim) {
+            Stop-ClaimHolder -Claim $claim
             Remove-Item -LiteralPath $claim -Recurse -Force
         }
     }

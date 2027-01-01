@@ -322,6 +322,231 @@ describe("persistent local cache", () => {
     assert.match(envText, /CARGO_BUILD_JOBS=2/);
     assert.match(envText, /RUST_TEST_THREADS=2/);
     assert.match(envText, /PYTEST_XDIST_AUTO_NUM_WORKERS=2/);
+    assert.match(envText, /DOTNET_PROCESSOR_COUNT=2/);
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("reuses slot 0 across two sequential jobs after the claim is released", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-seq-"));
+    const cache = path.join(work, "cache");
+    /**
+     * @param {string} name
+     */
+    const runSetup = (name) => {
+      const outFile = path.join(work, `${name}.output`);
+      fs.writeFileSync(outFile, "");
+      fs.writeFileSync(path.join(work, `${name}.env`), "");
+      fs.writeFileSync(path.join(work, `${name}.path`), "");
+      const setup = spawnSync("bash", [path.join(ROOT, "actions/runner-env/setup.sh")], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          RUNNER_NAME: "seq-runner",
+          RUNNER_ENVIRONMENT: "self-hosted",
+          GITHUB_ENV: path.join(work, `${name}.env`),
+          GITHUB_PATH: path.join(work, `${name}.path`),
+          GITHUB_OUTPUT: outFile,
+          GITHUB_RUN_ID: name,
+          GITHUB_JOB: "test",
+          INPUT_RUST: "false",
+          INPUT_PYTHON_UV: "false",
+          INPUT_NODE: "false",
+          INPUT_DOTNET: "false",
+          INPUT_FORCE_ISOLATION: "true",
+          INPUT_CACHE_ROOT: cache,
+          INPUT_MAX_WORKERS: "2",
+          INPUT_CACHE_MAX_GB: "30",
+        },
+      });
+      assert.equal(setup.status, 0, setup.stderr || setup.stdout);
+      return fs.readFileSync(outFile, "utf8");
+    };
+    const first = runSetup("job-a");
+    const slotA = ((first.match(/cache_slot=(.*)/) || [])[1] || "").trim();
+    assert.equal(slotA, "0");
+    const envA = fs.readFileSync(path.join(work, "job-a.env"), "utf8");
+    const targetA = envA
+      .split(/\n/)
+      .find((line) => line.startsWith("CARGO_TARGET_DIR="))
+      .slice("CARGO_TARGET_DIR=".length);
+    fs.writeFileSync(path.join(targetA, "warm.txt"), "warm\n");
+    const release = spawnSync(process.execPath, [path.join(ROOT, "actions/runner-env/src/post.js")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        STATE_cache_root: path.join(cache, "seq-runner"),
+        STATE_cache_slot: slotA,
+        STATE_cache_max_gb: "30",
+      },
+    });
+    assert.equal(release.status, 0, release.stderr || release.stdout);
+    assert.equal(fs.existsSync(path.join(cache, "seq-runner", "target-claims", "slot-0")), false);
+    const second = runSetup("job-b");
+    const slotB = ((second.match(/cache_slot=(.*)/) || [])[1] || "").trim();
+    assert.equal(slotB, "0");
+    const envB = fs.readFileSync(path.join(work, "job-b.env"), "utf8");
+    const targetB = envB
+      .split(/\n/)
+      .find((line) => line.startsWith("CARGO_TARGET_DIR="))
+      .slice("CARGO_TARGET_DIR=".length);
+    assert.equal(targetB, targetA);
+    assert.equal(fs.readFileSync(path.join(targetB, "warm.txt"), "utf8"), "warm\n");
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("gives concurrent jobs separate slots and keeps the lowest free slot first", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-conc-"));
+    const cache = path.join(work, "cache");
+    /**
+     * @param {string} name
+     */
+    const runSetup = (name) => {
+      const outFile = path.join(work, `${name}.output`);
+      fs.writeFileSync(outFile, "");
+      fs.writeFileSync(path.join(work, `${name}.env`), "");
+      fs.writeFileSync(path.join(work, `${name}.path`), "");
+      const setup = spawnSync("bash", [path.join(ROOT, "actions/runner-env/setup.sh")], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          RUNNER_NAME: "conc-runner",
+          RUNNER_ENVIRONMENT: "self-hosted",
+          GITHUB_ENV: path.join(work, `${name}.env`),
+          GITHUB_PATH: path.join(work, `${name}.path`),
+          GITHUB_OUTPUT: outFile,
+          GITHUB_RUN_ID: name,
+          GITHUB_JOB: "test",
+          INPUT_FORCE_ISOLATION: "true",
+          INPUT_CACHE_ROOT: cache,
+          INPUT_CACHE_MAX_GB: "30",
+        },
+      });
+      assert.equal(setup.status, 0, setup.stderr || setup.stdout);
+      return ((fs.readFileSync(outFile, "utf8").match(/cache_slot=(.*)/) || [])[1] || "").trim();
+    };
+    const slotA = runSetup("conc-a");
+    const slotB = runSetup("conc-b");
+    assert.equal(slotA, "0");
+    assert.notEqual(slotB, slotA);
+    assert.equal(["1", "2", "3"].includes(slotB), true);
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("keeps a claim live after the setup parent exits", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-holder-"));
+    const cache = path.join(work, "cache");
+    const outFile = path.join(work, "job-a.output");
+    fs.writeFileSync(outFile, "");
+    fs.writeFileSync(path.join(work, "job-a.env"), "");
+    fs.writeFileSync(path.join(work, "job-a.path"), "");
+    const setupEnv = {
+      ...process.env,
+      RUNNER_NAME: "holder-runner",
+      RUNNER_ENVIRONMENT: "self-hosted",
+      GITHUB_ENV: path.join(work, "job-a.env"),
+      GITHUB_PATH: path.join(work, "job-a.path"),
+      GITHUB_OUTPUT: outFile,
+      GITHUB_RUN_ID: "holder-a",
+      GITHUB_JOB: "test",
+      INPUT_FORCE_ISOLATION: "true",
+      INPUT_CACHE_ROOT: cache,
+      INPUT_CACHE_MAX_GB: "30",
+    };
+    const wrapper = spawnSync(
+      process.execPath,
+      [
+        "-e",
+        "const {spawnSync}=require('child_process'); const r=spawnSync('bash',[process.argv[1]],{stdio:'inherit',env:process.env}); process.exit(r.status==null?1:r.status);",
+        path.join(ROOT, "actions/runner-env/setup.sh"),
+      ],
+      { encoding: "utf8", env: setupEnv },
+    );
+    assert.equal(wrapper.status, 0, wrapper.stderr || wrapper.stdout);
+    const slotA = ((fs.readFileSync(outFile, "utf8").match(/cache_slot=(.*)/) || [])[1] || "").trim();
+    assert.equal(slotA, "0");
+    const owner = fs.readFileSync(path.join(cache, "holder-runner", "target-claims", "slot-0", "owner"), "utf8").trim();
+    const ownerPid = owner.split(/\s+/)[3];
+    assert.ok(ownerPid && Number(ownerPid) > 1);
+    assert.equal(fs.existsSync(`/proc/${ownerPid}`), true);
+    const secondOut = path.join(work, "job-b.output");
+    fs.writeFileSync(secondOut, "");
+    fs.writeFileSync(path.join(work, "job-b.env"), "");
+    fs.writeFileSync(path.join(work, "job-b.path"), "");
+    const second = spawnSync("bash", [path.join(ROOT, "actions/runner-env/setup.sh")], {
+      encoding: "utf8",
+      env: {
+        ...setupEnv,
+        GITHUB_ENV: path.join(work, "job-b.env"),
+        GITHUB_PATH: path.join(work, "job-b.path"),
+        GITHUB_OUTPUT: secondOut,
+        GITHUB_RUN_ID: "holder-b",
+      },
+    });
+    assert.equal(second.status, 0, second.stderr || second.stdout);
+    const slotB = ((fs.readFileSync(secondOut, "utf8").match(/cache_slot=(.*)/) || [])[1] || "").trim();
+    assert.equal(["1", "2", "3"].includes(slotB), true);
+    const release = spawnSync(process.execPath, [path.join(ROOT, "actions/runner-env/src/post.js")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        STATE_cache_root: path.join(cache, "holder-runner"),
+        STATE_cache_slot: slotA,
+        STATE_cache_max_gb: "30",
+      },
+    });
+    assert.equal(release.status, 0, release.stderr || release.stdout);
+    const releaseB = spawnSync("bash", [path.join(ROOT, "actions/runner-env/release-cache.sh")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CI_RUNNER_CACHE_ROOT: path.join(cache, "holder-runner"),
+        CI_CACHE_SLOT: slotB,
+        CI_CACHE_MAX_GB: "30",
+      },
+    });
+    assert.equal(releaseB.status, 0, releaseB.stderr || releaseB.stdout);
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it("expires a pid-less v0.4.1 claim when no matching worker is live, and keeps a live one", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "local-cache-legacy-"));
+    const cacheRoot = path.join(work, "cache");
+    const liveRun = "424242";
+    const worker = spawn("bash", ["-c", "exec -a Runner.Worker sleep 30"], {
+      env: { ...process.env, GITHUB_RUN_ID: liveRun },
+      stdio: "ignore",
+    });
+    const started = Date.now();
+    while (Date.now() - started < 3000) {
+      const cmd = spawnSync("bash", ["-c", `tr '\\0' ' ' < /proc/${worker.pid}/cmdline`], { encoding: "utf8" });
+      if (String(cmd.stdout || "").includes("Runner.Worker")) {
+        break;
+      }
+      sleepMs(50);
+    }
+    fs.mkdirSync(path.join(cacheRoot, "target-claims", "slot-0"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheRoot, "target-claims", "slot-0", "owner"),
+      `${liveRun} test ${Math.floor(Date.now() / 1000)}\n`,
+    );
+    fs.mkdirSync(path.join(cacheRoot, "target-claims", "slot-1"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheRoot, "target-claims", "slot-1", "owner"),
+      `424243 test ${Math.floor(Date.now() / 1000)}\n`,
+    );
+    fs.mkdirSync(path.join(cacheRoot, "target-claims", "slot-2"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheRoot, "target-claims", "slot-2", "owner"),
+      `local test ${Math.floor(Date.now() / 1000)}\n`,
+    );
+    const maintain = spawnSync("bash", [path.join(ROOT, "actions/runner-env/local-cache.sh"), "maintain", cacheRoot, "30"], {
+      encoding: "utf8",
+    });
+    worker.kill();
+    assert.equal(maintain.status, 0, maintain.stderr || maintain.stdout);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-claims", "slot-0", "owner")), true);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-claims", "slot-1")), false);
+    assert.equal(fs.existsSync(path.join(cacheRoot, "target-claims", "slot-2", "owner")), true);
     fs.rmSync(work, { recursive: true, force: true });
   });
 

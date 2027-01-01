@@ -48,7 +48,7 @@ on:
         type: string
         default: .ci/test-select.json
       max-workers:
-        description: Cap cargo and pytest workers. Empty leaves today's defaults unchanged.
+        description: Cap cargo, pytest, and .NET workers. Empty leaves today's defaults unchanged.
         required: false
         type: string
         default: ""

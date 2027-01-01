@@ -138,7 +138,8 @@ function Add-WorkerCap {
     Add-GitHubEnv 'CARGO_BUILD_JOBS' $maxWorkers
     Add-GitHubEnv 'RUST_TEST_THREADS' $maxWorkers
     Add-GitHubEnv 'PYTEST_XDIST_AUTO_NUM_WORKERS' $maxWorkers
-    Write-Output ("runner-env: max-workers={0} (CARGO_BUILD_JOBS, RUST_TEST_THREADS, PYTEST_XDIST_AUTO_NUM_WORKERS)" -f $maxWorkers)
+    Add-GitHubEnv 'DOTNET_PROCESSOR_COUNT' $maxWorkers
+    Write-Output ("runner-env: max-workers={0} (CARGO_BUILD_JOBS, RUST_TEST_THREADS, PYTEST_XDIST_AUTO_NUM_WORKERS, DOTNET_PROCESSOR_COUNT)" -f $maxWorkers)
 }
 
 function Test-ForkPullRequest {
@@ -304,6 +305,9 @@ Add-GitHubEnv 'CI_RUNNER_CACHE_ROOT' $exportedCacheRoot
 Add-GitHubEnv 'CI_CACHE_SLOT' $cacheSlot
 Add-GitHubEnv 'CI_CACHE_MAX_GB' $cacheMaxGb
 Add-GitHubEnv 'CI_LOCAL_CACHE' 'true'
+Write-ActionOutput 'cache_root' $exportedCacheRoot
+Write-ActionOutput 'cache_slot' $cacheSlot
+Write-ActionOutput 'isolated' 'true'
 Add-WorkerCap
 Add-GitHubEnv 'CARGO_HOME' $cargoHome
 Add-GitHubEnv 'CARGO_TARGET_DIR' $cargoTargetDir

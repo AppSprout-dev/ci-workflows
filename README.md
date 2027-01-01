@@ -79,7 +79,7 @@ In that shape, call `actions/runner-env`, `actions/job-summary`, `actions/ci-gat
 - If the caller omits `runs-on`, the workflow picks from `github.event.repository.private`.
 - The default never selects GitHub larger runners. Pass a JSON array when you need specific labels, for example `'["self-hosted","Windows","X64","my-windows-runner"]'`.
 
-On GitHub-hosted runners, `runner-env` is a no-op and the workflow restores `actions/cache`. On self-hosted runners, `runner-env` roots toolchain and package caches under `${CI_CACHE_ROOT:-$HOME/.ci-cache}/<runner_key>/` so two runners on one machine do not share `~/.cargo`, `~/.rustup`, uv, npm, NuGet, or `target/`. That persistent cache holds cargo `target/` and registry plus uv/pip, so a self-hosted job does not upload or download those directories through the GitHub cache service. Concurrent jobs on one runner claim separate cargo target slots. Repositories that share one runner share the slot-0 `target/` budget. The cache is bounded by `cache-max-gb` and cleaned when it grows past that bound. Maintenance holds the runner setup lock and skips claimed slots and active overflow directories. Fork pull requests use a scratch cache and do not write the trusted runner cache.
+On GitHub-hosted runners, `runner-env` is a no-op and the workflow restores `actions/cache`. On self-hosted runners, `runner-env` roots toolchain and package caches under `${CI_CACHE_ROOT:-$HOME/.ci-cache}/<runner_key>/` so two runners on one machine do not share `~/.cargo`, `~/.rustup`, uv, npm, NuGet, or `target/`. That persistent cache holds cargo `target/` and registry plus uv/pip, so a self-hosted job does not upload or download those directories through the GitHub cache service. Concurrent jobs on one runner claim separate cargo target slots. `runner-env` releases the claimed slot when the job ends, so the next sequential job reuses the lowest free slot and a warm `target/`. Repositories that share one runner share the slot-0 `target/` budget. The cache is bounded by `cache-max-gb` and cleaned when it grows past that bound. Maintenance holds the runner setup lock and skips claimed slots and active overflow directories. Fork pull requests use a scratch cache and do not write the trusted runner cache.
 
 If a requested toolchain is already on `PATH` and still runs, `runner-env` reuses it. Rust is checked with the runner's original `CARGO_HOME` and `RUSTUP_HOME`, because rustup proxies stop working after those homes move. If that existing Rust is not usable, `runner-env` falls back to the isolated toolchain and puts its bin on `PATH`. It does not install .NET SDK 8.0 over a machine that already has .NET 10. `dotnet-channel` is used only when `dotnet` is requested and no `dotnet` command is on `PATH`. A second `runner-env` call in the same job may reuse this runner's own isolated `dotnet`.
 
@@ -166,7 +166,7 @@ On a self-hosted runner, the `runner-env` setup lock covers cache and virtualenv
 
 ## Worker cap
 
-`max-workers` on fast-gate or `runner-env` caps `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, and pytest-xdist auto workers. The default is empty, so a caller that leaves it unset keeps today's thread defaults.
+`max-workers` on fast-gate or `runner-env` caps `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, pytest-xdist auto workers, and `DOTNET_PROCESSOR_COUNT` for `dotnet build` and `dotnet test`. The default is empty, so a caller that leaves it unset keeps today's thread defaults.
 
 ## Shadow reuse
 
