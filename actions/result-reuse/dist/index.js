@@ -1282,7 +1282,7 @@ module.exports = { parseJunit, parseJunitCounts, parseJunitFailedCases, suiteNam
 
 
 const fs = __nccwpck_require__(24);
-const { parseJunitFailedCases, stripBom } = __nccwpck_require__(664);
+const { parseJunitFailedCases, parseJunitCounts, stripBom } = __nccwpck_require__(664);
 
 /**
  * @param {string} value
@@ -1354,7 +1354,7 @@ function cargoFailureSelected(failure, selected) {
  *
  * @param {{ mode?: string, selected?: unknown, language?: string }} selection
  * @param {string} junitPath
- * @returns {{ would_have_missed: boolean | null, missed_tests: string[], junit_status: string, ran: string }}
+ * @returns {{ would_have_missed: boolean | null, missed_tests: string[], junit_status: string, ran: string, failures?: number | null }}
  */
 function scoreWouldHaveMissed(selection, junitPath) {
   const ran = "full";
@@ -1374,10 +1374,15 @@ function scoreWouldHaveMissed(selection, junitPath) {
   const selectedRaw = selection && Array.isArray(selection.selected) ? selection.selected : [];
   const selected = selectedRaw.map((item) => String(item));
   if (mode !== "subset" || selected.length === 0) {
-    return { would_have_missed: false, missed_tests: [], junit_status: "counted", ran };
+    return { would_have_missed: false, missed_tests: [], junit_status: "counted", ran, failures: parseJunitFailedCases(xml).length };
   }
   const language = String((selection && selection.language) || "pytest");
   const failures = parseJunitFailedCases(xml);
+  const counts = parseJunitCounts(xml);
+  if (counts.status !== "counted" || (counts.failed || 0) > failures.length) {
+    // Failures that cannot be attributed to a test case cannot be scored.
+    return { would_have_missed: null, missed_tests: [], junit_status: "unattributed", ran, failures: counts.failed };
+  }
   /** @type {string[]} */
   const missed = [];
   for (const failure of failures) {
@@ -1392,6 +1397,7 @@ function scoreWouldHaveMissed(selection, junitPath) {
     missed_tests: missed,
     junit_status: "counted",
     ran,
+    failures: failures.length,
   };
 }
 
@@ -1424,7 +1430,7 @@ function reportReuseLookup(decision) {
 function scoreReuseMatch(input) {
   const real = String((input && input.real_result) || "").toLowerCase();
   const realResult = real === "success" ? "success" : real === "cancelled" ? "cancelled" : "failure";
-  if (!input || !input.would_reuse) {
+  if (!input || !input.would_reuse || realResult === "cancelled") {
     return { real_result: realResult, reuse_would_have_been_correct: null };
   }
   return {

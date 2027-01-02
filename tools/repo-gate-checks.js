@@ -16,6 +16,8 @@ const { parseCanonical, parseTestSelect } = require("../lib/validate");
 const os = require("node:os");
 const { trustFor, saveRecord, findRecord } = require("../lib/reuse-store");
 
+const { aggregate } = require("../lib/escape-ledger");
+
 const ROOT = path.resolve(__dirname, "..");
 
 const greenNeeds = {
@@ -83,6 +85,13 @@ const checks = [
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }
+    },
+  },
+  {
+    rule: "escape-rate",
+    run: (doc) => {
+      const entries = Array.from({ length: 100 }, (_, i) => ({ id: String(i), at: "", outcome: i < doc.escape_count ? /** @type {const} */ ("escaped") : /** @type {const} */ ("caught") }));
+      return aggregate(entries, 0.05).within_limit ? "" : "escape bound is above 5%";
     },
   },
 ];

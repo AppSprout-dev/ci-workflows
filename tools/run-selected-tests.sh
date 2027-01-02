@@ -166,19 +166,35 @@ run_captured() {
   return "${statuses[1]}"
 }
 
-if [ "${TEST_SELECT_MODE:-full}" = "subset" ] && [ -n "${TEST_SELECT_ARGS:-}" ]; then
-  echo "run-selected-tests: subset ${TEST_SELECT_ARGS}"
-  rewritten="${command_text}"
-  case "${command_text}" in
-    *cargo\ test*)
-      rewritten="$(insert_cargo_args "${command_text}" "${TEST_SELECT_ARGS}")"
-      ;;
-    *)
-      rewritten="${rewritten} ${TEST_SELECT_ARGS}"
-      ;;
+# Only one simple command can take extra arguments safely.
+is_simple_command() {
+  local cmd="$1"
+  case "${cmd}" in
+    *$'\n'*|*';'*|*'|'*|*'&'*|*'<'*|*'>'*|*\`*|*\$\(*|*'#'*) return 1 ;;
   esac
-  run_captured "${rewritten}"
-  exit $?
+  return 0
+}
+
+if [ "${TEST_SELECT_MODE:-full}" = "subset" ] && [ -n "${TEST_SELECT_ARGS:-}" ]; then
+  # Drop trailing newlines left by YAML block scalars.
+  trimmed="${command_text}"
+  while [[ "${trimmed}" == *$'\n' ]]; do
+    trimmed="${trimmed%$'\n'}"
+  done
+  if is_simple_command "${trimmed}"; then
+    echo "run-selected-tests: subset ${TEST_SELECT_ARGS}"
+    case "${trimmed}" in
+      *cargo\ test*)
+        rewritten="$(insert_cargo_args "${trimmed}" "${TEST_SELECT_ARGS}")"
+        ;;
+      *)
+        rewritten="${trimmed} ${TEST_SELECT_ARGS}"
+        ;;
+    esac
+    run_captured "${rewritten}"
+    exit $?
+  fi
+  echo "run-selected-tests: command is not a single simple command; selection not applied"
 fi
 
 echo "run-selected-tests: full suite"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import sys
 
 
@@ -39,20 +40,49 @@ def call_name(node: ast.AST) -> str:
     return ""
 
 
-def module_names(path: str) -> list[str]:
+class DynamicImport(ValueError):
+    pass
+
+
+# These importlib submodules do not load arbitrary modules by name.
+SAFE_IMPORTLIB = {"importlib.resources", "importlib.abc"}
+SPAWN_MODULES = {"subprocess", "pexpect", "plumbum", "sh", "invoke", "pytest_console_scripts", "scripttest"}
+SPAWN_CALLS = re.compile(
+    r"^(os\.(system|popen|exec\w*|spawn\w*|posix_spawn\w*)|asyncio\.(subprocess\.)?create_subprocess_\w+|pty\.spawn)$"
+)
+DYNAMIC_CALLS = {"__import__", "importlib.import_module", "import_module", "exec", "eval", "builtins.exec", "builtins.eval"}
+DYNAMIC_TAILS = {"__import__", "import_module", "importorskip", "run_module", "run_path", "entry_points", "iter_modules", "walk_packages", "load_entry_point"}
+
+
+def dynamic_importlib(name: str) -> bool:
+    if name in SAFE_IMPORTLIB or any(name.startswith(f"{safe}.") for safe in SAFE_IMPORTLIB):
+        return False
+    return name == "importlib" or name.startswith("importlib.") or name.split(".")[0] in {"runpy", "pkgutil", "pkg_resources"}
+
+
+def module_names(path: str, extra: dict | None = None, allow_dynamic: bool = False) -> list[str]:
     with open(path, "r", encoding="utf-8") as handle:
         source = handle.read()
     tree = ast.parse(source, filename=path)
     package = package_name(path)
     names: set[str] = set()
+    refs: set[str] = set()
+    spawns = False
+
+    def dynamic(message: str, node: ast.AST) -> None:
+        if not allow_dynamic:
+            raise DynamicImport(f"{message} (line {getattr(node, 'lineno', 0)})")
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name:
                     names.add(alias.name.split(".")[0])
                     names.add(alias.name)
-                    if alias.name == "importlib" or alias.name.startswith("importlib."):
-                        raise ValueError("dynamic import via importlib")
+                    if alias.name.split(".")[0] in SPAWN_MODULES:
+                        spawns = True
+                    if dynamic_importlib(alias.name):
+                        dynamic(f"dynamic import via {alias.name}", node)
         elif isinstance(node, ast.ImportFrom):
             if any(alias.name == "*" for alias in node.names):
                 raise ValueError("star import cannot be mapped")
@@ -67,14 +97,31 @@ def module_names(path: str) -> list[str]:
                 for alias in node.names:
                     if alias.name and alias.name != "*":
                         names.add(f"{resolved}.{alias.name}")
-            if node.module == "importlib" or (node.module or "").startswith("importlib."):
-                raise ValueError("dynamic import via importlib")
+            module = node.module or ""
+            if not node.level:
+                if module.split(".")[0] in SPAWN_MODULES:
+                    spawns = True
+                for alias in node.names:
+                    full = f"{module}.{alias.name}"
+                    if SPAWN_CALLS.match(full):
+                        spawns = True
+                    if module == "importlib.metadata" and alias.name in {"version", "PackageNotFoundError", "metadata"}:
+                        continue
+                    if dynamic_importlib(full if module == "importlib" else module):
+                        dynamic(f"dynamic import via {module}", node)
             if any(alias.name == "import_module" for alias in node.names):
-                raise ValueError("dynamic import via import_module")
+                dynamic("dynamic import via import_module", node)
         elif isinstance(node, ast.Call):
             callee = call_name(node.func)
-            if callee in {"__import__", "importlib.import_module", "import_module"} or callee.endswith(".__import__"):
-                raise ValueError(f"dynamic import via {callee}")
+            if callee in DYNAMIC_CALLS or callee.rsplit(".", 1)[-1] in DYNAMIC_TAILS:
+                dynamic(f"dynamic import via {callee}", node)
+            if SPAWN_CALLS.match(callee):
+                spawns = True
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) < 500:
+            for token in re.split(r"[\s:;,=]+", node.value):
+                token = token.replace("\\", "/")
+                if token.endswith(".py") or re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)+", token):
+                    refs.add(token)
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id == "pytest_plugins":
@@ -85,16 +132,26 @@ def module_names(path: str) -> list[str]:
         elif isinstance(node, ast.AugAssign):
             if isinstance(node.target, ast.Name) and node.target.id == "pytest_plugins":
                 raise ValueError("pytest_plugins cannot be mapped")
+    if extra is not None:
+        extra["spawns"] = spawns
+        extra["refs"] = sorted(refs)
     return sorted(names)
 
 
 def main() -> int:
     files = sys.argv[1:]
+    allowed: set[str] = set()
+    if files == ["--stdin"]:
+        request = json.load(sys.stdin)
+        files = request["files"]
+        allowed = set(request.get("allow_dynamic", []))
     out = {}
     for path in files:
+        extra: dict = {}
         try:
-            out[path] = {"ok": True, "imports": module_names(path)}
-        except (OSError, SyntaxError, UnicodeError, ValueError) as err:
+            imports = module_names(path, extra, path in allowed)
+            out[path] = {"ok": True, "imports": imports, **extra}
+        except (OSError, SyntaxError, UnicodeError, ValueError, RecursionError) as err:
             out[path] = {"ok": False, "error": str(err), "imports": []}
     json.dump(out, sys.stdout)
     return 0

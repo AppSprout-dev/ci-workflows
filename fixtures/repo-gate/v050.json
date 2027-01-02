@@ -4,5 +4,6 @@
   "perf_sample": "12",
   "custom_job_result": "success",
   "mode_input": "enforce",
-  "reuse_writer_event": "push"
+  "reuse_writer_event": "push",
+  "escape_count": 0
 }

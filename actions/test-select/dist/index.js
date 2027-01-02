@@ -7,13 +7,24 @@
 
 
 
+const crypto = __nccwpck_require__(598);
 const fs = __nccwpck_require__(24);
 const path = __nccwpck_require__(760);
 const core = __nccwpck_require__(536);
 const { errorMessage, isInputError } = __nccwpck_require__(357);
 const { parseBoolean, parseEnum, parseTestSelect } = __nccwpck_require__(844);
-const { loadConfig, buildMap, readMap, writeMap, selectTests } = __nccwpck_require__(219);
+const { loadConfig, buildMap, readMap, writeMap, selectTests, rewriteProblem } = __nccwpck_require__(219);
 const { scoreWouldHaveMissed } = __nccwpck_require__(670);
+const { aggregate, describe, ledgerPath, readLedger, appendLedger } = __nccwpck_require__(963);
+const { isForeignRun, trustFor, writeAtomic } = __nccwpck_require__(44);
+
+/** Ledger of scored runs for this repository, or "" when none is kept. */
+function ledgerFile() {
+  const cache = process.env.CI_RUNNER_CACHE_ROOT || "";
+  const dir = core.getInput("escape-ledger-dir") || (cache ? path.join(cache, "escape-ledger") : "");
+  const repository = process.env.GITHUB_REPOSITORY || "";
+  return dir && repository && !isForeignRun(process.env) ? ledgerPath(dir, repository) : "";
+}
 
 /**
  * @param {string} outputPath
@@ -47,7 +58,17 @@ async function scoreReport() {
     would_have_missed: scored.would_have_missed,
     missed_tests: scored.missed_tests,
     junit_status: scored.junit_status,
+    failures: scored.failures == null ? null : scored.failures,
+    /** @type {ReturnType<typeof aggregate> | null} */
+    escape_stats: null,
   };
+  const ledger = ledgerFile();
+  if (ledger && existing.mode) {
+    const limit = loadConfig(workdir, core.getInput("config") || ".ci/test-select.json").max_escape_rate;
+    report.escape_stats = aggregate(appendLedger(ledger, report), limit);
+    core.setOutput("escape-upper-bound", String(report.escape_stats.upper_bound_95));
+    core.info(`test-select: ${describe(report.escape_stats)}`);
+  }
   fs.writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
   core.setOutput("would-have-missed", scored.would_have_missed == null ? "" : String(scored.would_have_missed));
   const missedLabel =
@@ -65,6 +86,7 @@ async function scoreReport() {
       `would-be mode: ${existing.mode || "full"}`,
       `reason: ${existing.reason || ""}`,
       `would-have-missed: ${missedLabel}`,
+      ...(report.escape_stats ? [describe(report.escape_stats)] : []),
       "report mode never skips tests",
     ])
     .write();
@@ -99,10 +121,21 @@ async function run() {
   const eventName = core.getInput("event-name") || process.env.GITHUB_EVENT_NAME || "";
   const ref = core.getInput("ref") || process.env.GITHUB_REF || "";
   const integrationBranch = core.getInput("integration-branch") || "main";
-  const decision = selectTests({
+  const persist =
+    parseBoolean(core.getInput("persist-map") || "false", "persist-map", { defaultValue: false }) &&
+    Boolean(process.env.CI_RUNNER_CACHE_ROOT) &&
+    !isForeignRun(process.env);
+  const stored = persist
+    ? path.join(
+        String(process.env.CI_RUNNER_CACHE_ROOT),
+        "test-select-maps",
+        `${crypto.createHash("sha256").update(`${process.env.GITHUB_REPOSITORY || ""}:${path.posix.normalize(workdir)}`).digest("hex").slice(0, 16)}.json`,
+      )
+    : "";
+  let decision = selectTests({
     workdir,
     config,
-    map: readMap(mapPath),
+    map: (stored && readMap(stored)) || readMap(mapPath),
     eventName,
     ref,
     integrationBranch,
@@ -115,7 +148,27 @@ async function run() {
       commit: process.env.GITHUB_SHA || "",
     });
     writeMap(mapPath, map);
+    if (stored && trustFor(process.env, core.getInput("integration-branch")).tier === "protected") {
+      fs.mkdirSync(path.dirname(stored), { recursive: true });
+      writeAtomic(stored, fs.readFileSync(mapPath));
+    }
     core.info(`test-select: refreshed map at ${mapPath}`);
+  }
+
+  const ledger = ledgerFile();
+  const stats = ledger ? aggregate(readLedger(ledger), config.max_escape_rate) : null;
+  if (decision.mode === "subset") {
+    let problem = rewriteProblem(core.getInput("command"), core.getInput("shell"), config.language, decision.args);
+    if (!problem && selectMode === "enforce") {
+      if (stats && stats.escapes > 0 && config.max_escape_rate == null) {
+        problem = `selection missed failures before: ${describe(stats)}`;
+      } else if (config.max_escape_rate != null && !(stats && stats.within_limit)) {
+        problem = `escape bound is above max_escape_rate ${config.max_escape_rate}: ${stats ? describe(stats) : "no escape ledger"}`;
+      }
+    }
+    if (problem) {
+      decision = { mode: "full", reason: problem, selected: [], args: "", fail_closed: true };
+    }
   }
 
   const runMode = selectMode === "report" ? "full" : decision.mode;
@@ -129,8 +182,15 @@ async function run() {
     language: config.language,
     select_mode: selectMode,
     ran: runMode,
+    run_id: process.env.GITHUB_RUN_ID || "",
+    run_attempt: process.env.GITHUB_RUN_ATTEMPT || "1",
+    job: process.env.GITHUB_JOB || "",
+    escape_stats: stats,
   };
-  fs.writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
+  // Refreshing after a scored run keeps that run's score for aggregation.
+  if (!(refresh && "would_have_missed" in readReport(outputPath))) {
+    fs.writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
+  }
   core.setOutput("mode", decision.mode);
   core.setOutput("reason", decision.reason);
   core.setOutput("args", decision.args);
@@ -147,6 +207,7 @@ async function run() {
       `ran: ${runMode === "full" ? "full suite" : "subset"}`,
       `reason: ${decision.reason}`,
       decision.selected.length ? `selected: ${decision.selected.join(", ")}` : "selected: full suite",
+      stats && stats.runs ? describe(stats) : "",
       selectMode === "report" ? "report mode never skips tests" : "",
     ].filter(Boolean))
     .write();
@@ -627,6 +688,73 @@ function buildCargoMap(workdir, meta) {
 }
 
 /**
+ * Add edges for files one crate reads from another: include macros,
+ * `#[path]`, and relative path literals. Throws when an include target
+ * cannot be resolved.
+ * @param {string} workdir
+ * @param {Record<string, { root: string, dependencies: string[] }>} packages
+ * @param {Record<string, { package: string }>} files
+ * @returns {Record<string, string[]>}
+ */
+function reverseWithFileRefs(workdir, packages, files) {
+  /** @type {Record<string, { dependencies: string[] }>} */
+  const graph = {};
+  for (const [name, row] of Object.entries(packages)) {
+    graph[name] = { dependencies: [...row.dependencies] };
+  }
+  /**
+   * @param {string} from
+   * @param {string} target
+   */
+  const link = (from, target) => {
+    const owners = new Set([packageForPath(target, packages)]);
+    for (const [name, row] of Object.entries(packages)) {
+      if (target === "." || target === "" || row.root.startsWith(`${target}/`)) {
+        owners.add(name);
+      }
+    }
+    for (const owner of owners) {
+      if (owner && owner !== from && !graph[from].dependencies.includes(owner)) {
+        graph[from].dependencies.push(owner);
+      }
+    }
+  };
+  for (const [rel, { package: from }] of Object.entries(files)) {
+    if (!rel.endsWith(".rs")) {
+      continue;
+    }
+    const text = fs.readFileSync(path.join(workdir, rel), "utf8");
+    const dir = path.posix.dirname(rel);
+    const root = packages[from].root;
+    for (const match of text.matchAll(/\binclude(?:_str|_bytes)?!\s*[([{]\s*/g)) {
+      const start = (match.index || 0) + match[0].length;
+      const arg = text.slice(start, start + 1000);
+      const literal = /^"([^"\\]+)"\s*,?\s*[)\]}]/.exec(arg);
+      const joined = /^concat!\s*\(\s*env!\s*\(\s*"(CARGO_MANIFEST_DIR|OUT_DIR)"\s*\)\s*,\s*"([^"\\]+)"\s*,?\s*\)\s*,?\s*[)\]}]/.exec(arg);
+      if (literal) {
+        link(from, path.posix.join(dir, literal[1]));
+      } else if (joined) {
+        if (joined[1] === "CARGO_MANIFEST_DIR") {
+          link(from, path.posix.join(root, joined[2]));
+        }
+      } else {
+        throw new Error(`cannot resolve include target in ${rel}`);
+      }
+    }
+    for (const match of text.matchAll(/#\[\s*path\s*=\s*"([^"]+)"/g)) {
+      link(from, path.posix.join(dir, match[1]));
+    }
+    for (const match of text.matchAll(/"([^"\n]*\.\.\/[^"\n]*)"/g)) {
+      const ref = match[1].replace(/^\/+/, "");
+      const fixed = ref.split(/[{$]/)[0].replace(/\/+$/, "");
+      link(from, path.posix.join(dir, fixed).replace(/\/+$/, ""));
+      link(from, path.posix.join(root, fixed).replace(/\/+$/, ""));
+    }
+  }
+  return reverseDependents(graph);
+}
+
+/**
  * @param {unknown} raw
  */
 function verifyCargoMap(raw) {
@@ -754,6 +882,12 @@ function selectCargoTests(input) {
     return full(`current tree cannot be mapped: ${err instanceof Error ? err.message : String(err)}`);
   }
 
+  let reverse;
+  try {
+    reverse = reverseWithFileRefs(input.workdir, currentMap.packages, currentMap.files);
+  } catch (err) {
+    return full(err instanceof Error ? err.message : String(err));
+  }
   /** @type {Set<string>} */
   const selected = new Set();
   for (const posix of changed) {
@@ -764,7 +898,7 @@ function selectCargoTests(input) {
     if (!pkg) {
       return full(`${posix} is new or unmapped`);
     }
-    for (const name of affectedPackages(pkg, currentMap.reverse)) {
+    for (const name of affectedPackages(pkg, reverse)) {
       selected.add(name);
     }
   }
@@ -903,6 +1037,413 @@ module.exports = {
 
 /***/ },
 
+/***/ 818
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+const fs = __nccwpck_require__(24);
+const path = __nccwpck_require__(760);
+const { parseJunitCounts, stripBom } = __nccwpck_require__(664);
+const { parseTrxCounts } = __nccwpck_require__(646);
+const { parseRunnerOutput } = __nccwpck_require__(556);
+const { errorMessage } = __nccwpck_require__(357);
+
+/**
+ * @typedef {{
+ *   format_version: number,
+ *   job: string,
+ *   kind: "tests" | "files",
+ *   source: "junit" | "trx" | "runner-output" | "caller-file" | "none",
+ *   executed: number | null,
+ *   skipped: number | null,
+ *   failed: number | null,
+ *   files_checked: number | null,
+ *   status: "counted" | "no-report" | "error",
+ *   message?: string,
+ *   leg?: string
+ * }} WorkCount
+ */
+
+/**
+ * @param {string} filePath
+ * @returns {string | null}
+ */
+function readIfPresent(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return null;
+  }
+  const stat = fs.statSync(filePath);
+  if (!stat.isFile()) {
+    return null;
+  }
+  return fs.readFileSync(filePath, "utf8");
+}
+
+/**
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+function asCount(value) {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === "string" && /^[0-9]+$/.test(value.trim())) {
+    return Number(value.trim());
+  }
+  return null;
+}
+
+/**
+ * @param {string} job
+ * @param {Partial<WorkCount>} fields
+ * @returns {WorkCount}
+ */
+function makeCount(job, fields) {
+  return {
+    format_version: 1,
+    job,
+    kind: fields.kind === "files" ? "files" : "tests",
+    source: fields.source || "none",
+    executed: fields.executed == null ? null : fields.executed,
+    skipped: fields.skipped == null ? null : fields.skipped,
+    failed: fields.failed == null ? null : fields.failed,
+    files_checked: fields.files_checked == null ? null : fields.files_checked,
+    status: fields.status || "no-report",
+    message: fields.message,
+    ...(fields.leg ? { leg: fields.leg } : {}),
+  };
+}
+
+/**
+ * @param {unknown} raw
+ * @param {string} job
+ * @returns {WorkCount}
+ */
+function parseCallerFile(raw, job) {
+  let parsed;
+  try {
+    parsed = JSON.parse(stripBom(raw));
+  } catch (err) {
+    return makeCount(job, {
+      source: "caller-file",
+      status: "error",
+      message: `caller work-count file is not valid JSON: ${errorMessage(err)}`,
+    });
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return makeCount(job, {
+      source: "caller-file",
+      status: "error",
+      message: "caller work-count file must be a JSON object",
+    });
+  }
+  const doc = /** @type {Record<string, unknown>} */ (parsed);
+  const declaredFailed = asCount(doc.failed);
+  if (doc.failed != null && declaredFailed == null) {
+    return makeCount(job, {
+      source: "caller-file",
+      status: "error",
+      message: "caller file failed must be a non-negative integer",
+    });
+  }
+  if (doc.status === "error" || doc.status === "no-report") {
+    return makeCount(job, {
+      failed: declaredFailed,
+      kind: doc.kind === "files" ? "files" : "tests",
+      source: "caller-file",
+      status: /** @type {"error" | "no-report"} */ (doc.status),
+      message: typeof doc.message === "string" ? doc.message : "caller reported no count",
+    });
+  }
+  if (doc.kind === "files") {
+    const files = asCount(doc.files_checked);
+    if (files == null) {
+      return makeCount(job, {
+        kind: "files",
+        source: "caller-file",
+        status: "error",
+        message: "caller file is missing files_checked",
+      });
+    }
+    return makeCount(job, {
+      kind: "files",
+      source: "caller-file",
+      executed: files,
+      files_checked: files,
+      skipped: 0,
+      failed: declaredFailed || 0,
+      status: "counted",
+      message: "caller file",
+    });
+  }
+  const executed = asCount(doc.executed);
+  if (executed == null) {
+    return makeCount(job, {
+      source: "caller-file",
+      status: "error",
+      message: "caller file is missing executed",
+    });
+  }
+  return makeCount(job, {
+    source: "caller-file",
+    executed,
+    skipped: asCount(doc.skipped) || 0,
+    failed: declaredFailed || 0,
+    status: "counted",
+    message: "caller file",
+  });
+}
+
+/**
+ * @param {WorkCount} count
+ * @returns {boolean}
+ */
+function isZeroWork(count) {
+  if (!count || count.status !== "counted") {
+    return false;
+  }
+  if (count.kind === "files") {
+    return count.files_checked === 0;
+  }
+  return count.executed === 0;
+}
+
+/**
+ * Read counts from the preferred sources. Never guesses from a green exit code.
+ *
+ * @param {{
+ *   job: string,
+ *   junitPath?: string,
+ *   trxPath?: string,
+ *   runnerOutputPath?: string,
+ *   runnerKind?: string,
+ *   callerPath?: string,
+ *   kind?: "tests" | "files"
+ * }} input
+ * @returns {WorkCount}
+ */
+function readWorkCount(input) {
+  const count = readPreferredCount(input);
+  // A failure in any report counts, even when another report supplied the totals.
+  let failed = count.failed || 0;
+  const trxText = readIfPresent(input.trxPath || "");
+  if (trxText != null) {
+    failed = Math.max(failed, parseTrxCounts(trxText).failed || 0);
+  }
+  const runnerText = readIfPresent(input.runnerOutputPath || "");
+  if (runnerText != null && count.source !== "runner-output") {
+    failed = Math.max(failed, parseRunnerOutput(runnerText, input.runnerKind).failed || 0);
+  }
+  const callerText = readIfPresent(input.callerPath || "");
+  if (callerText != null) {
+    failed = Math.max(failed, parseCallerFile(callerText, count.job).failed || 0);
+  }
+  return failed > (count.failed || 0) ? { ...count, failed } : count;
+}
+
+/**
+ * @param {Parameters<typeof readWorkCount>[0]} input
+ * @returns {WorkCount}
+ */
+function readPreferredCount(input) {
+  const job = String(input.job || "").trim() || "job";
+  const kind = input.kind === "files" ? "files" : "tests";
+
+  const junitText = readIfPresent(input.junitPath || "");
+  if (junitText != null) {
+    const parsed = parseJunitCounts(junitText);
+    return makeCount(job, {
+      kind,
+      source: "junit",
+      executed: parsed.executed,
+      skipped: parsed.skipped,
+      failed: parsed.failed,
+      status: parsed.status,
+      message: parsed.message,
+    });
+  }
+
+  const trxText = readIfPresent(input.trxPath || "");
+  if (trxText != null) {
+    const parsed = parseTrxCounts(trxText);
+    return makeCount(job, {
+      kind,
+      source: "trx",
+      executed: parsed.executed,
+      skipped: parsed.skipped,
+      failed: parsed.failed,
+      status: parsed.status,
+      message: parsed.message,
+    });
+  }
+
+  const runnerText = readIfPresent(input.runnerOutputPath || "");
+  const callerText = readIfPresent(input.callerPath || "");
+  if (runnerText != null) {
+    const parsed = parseRunnerOutput(runnerText, input.runnerKind);
+    if (parsed.status === "no-report" && callerText != null) {
+      return parseCallerFile(callerText, job);
+    }
+    return makeCount(job, {
+      kind,
+      source: "runner-output",
+      executed: parsed.executed,
+      skipped: parsed.skipped,
+      failed: parsed.failed,
+      status: parsed.status,
+      message: parsed.message,
+    });
+  }
+
+  if (callerText != null) {
+    return parseCallerFile(callerText, job);
+  }
+
+  return makeCount(job, {
+    kind,
+    source: "none",
+    status: "no-report",
+    message: "no JUnit, TRX, runner output, or caller count file",
+  });
+}
+
+/**
+ * @param {unknown} raw
+ * @param {string} [job]
+ * @returns {WorkCount}
+ */
+function parseWorkCountFile(raw, job) {
+  let parsed;
+  try {
+    parsed = JSON.parse(stripBom(raw));
+  } catch (err) {
+    return makeCount(job || "job", {
+      source: "none",
+      status: "error",
+      message: `work-count file is not valid JSON: ${errorMessage(err)}`,
+    });
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return makeCount(job || "job", {
+      source: "none",
+      status: "error",
+      message: "work-count file must be a JSON object",
+    });
+  }
+  const doc = /** @type {Record<string, unknown>} */ (parsed);
+  const status = doc.status;
+  if (status !== "counted" && status !== "no-report" && status !== "error") {
+    return makeCount(String(doc.job || job || "job"), {
+      source: "none",
+      status: "error",
+      message: "work-count status is missing or unknown",
+    });
+  }
+  if (doc.failed != null && asCount(doc.failed) == null) {
+    return makeCount(String(doc.job || job || "job"), {
+      source: "none",
+      status: "error",
+      message: "work-count failed must be a non-negative integer",
+      leg: typeof doc.leg === "string" ? doc.leg : undefined,
+    });
+  }
+  const source = doc.source;
+  const allowedSources = ["junit", "trx", "runner-output", "caller-file", "none"];
+  return makeCount(String(doc.job || job || "job"), {
+    kind: doc.kind === "files" ? "files" : "tests",
+    source: allowedSources.includes(String(source))
+      ? /** @type {WorkCount["source"]} */ (source)
+      : "none",
+    executed: asCount(doc.executed),
+    skipped: asCount(doc.skipped),
+    failed: asCount(doc.failed),
+    files_checked: asCount(doc.files_checked),
+    status,
+    message: typeof doc.message === "string" ? doc.message : undefined,
+    leg: typeof doc.leg === "string" ? doc.leg : undefined,
+  });
+}
+
+/**
+ * Combine several reports for one job. Any unreadable or empty leg keeps the
+ * combined result failing, and failures always add up.
+ *
+ * @param {string} job
+ * @param {WorkCount} a
+ * @param {WorkCount} b
+ * @returns {WorkCount}
+ */
+function mergeCounts(job, a, b) {
+  const failed = (a.failed || 0) + (b.failed || 0);
+  for (const leg of [a, b]) {
+    const amount = leg.kind === "files" ? leg.files_checked : leg.executed;
+    if (leg.status !== "counted" || amount == null || amount === 0) {
+      return { ...leg, job, failed };
+    }
+  }
+  if (a.kind !== b.kind) {
+    return makeCount(job, { failed, status: "error", message: "matrix legs mix tests and files counts" });
+  }
+  return makeCount(job, {
+    kind: a.kind,
+    source: a.source,
+    executed: (a.executed || 0) + (b.executed || 0),
+    skipped: (a.skipped || 0) + (b.skipped || 0),
+    failed,
+    files_checked: a.kind === "files" ? (a.files_checked || 0) + (b.files_checked || 0) : null,
+    status: "counted",
+    message: "combined matrix legs",
+  });
+}
+
+/**
+ * @param {string} dir
+ * @returns {Record<string, WorkCount>}
+ */
+function loadWorkCounts(dir) {
+  /** @type {Record<string, WorkCount>} */
+  const out = {};
+  if (!dir || !fs.existsSync(dir)) {
+    return out;
+  }
+  /**
+   * @param {string} current
+   */
+  const walk = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      const match = entry.name.match(/^work-count-(.+)\.json$/);
+      if (!match) {
+        continue;
+      }
+      const raw = fs.readFileSync(full, "utf8");
+      const count = parseWorkCountFile(raw, match[1]);
+      // Matrix legs write work-count-<job>-<leg>.json and name their leg.
+      const job = count.leg && match[1] === `${count.job}-${count.leg}` ? count.job : match[1];
+      out[job] = out[job] ? mergeCounts(job, out[job], count) : count;
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+module.exports = {
+  makeCount,
+  parseCallerFile,
+  parseWorkCountFile,
+  readWorkCount,
+  loadWorkCounts,
+  isZeroWork,
+};
+
+
+/***/ },
+
 /***/ 357
 (module) {
 
@@ -934,6 +1475,223 @@ function isInputError(err) {
 }
 
 module.exports = { errorMessage, InputError, isInputError };
+
+
+/***/ },
+
+/***/ 963
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+// Aggregates report-mode selection scores into an escape rate.
+//
+// Only runs that both predicted a subset and had at least one failing test
+// say anything about escapes. Full-suite predictions and green runs are
+// counted separately and never dilute the rate.
+
+const crypto = __nccwpck_require__(598);
+const fs = __nccwpck_require__(24);
+const path = __nccwpck_require__(760);
+const { walkFiles } = __nccwpck_require__(62);
+
+const MAX_ENTRIES = 2000;
+
+/**
+ * @typedef {{ id: string, at: string, outcome: "caught" | "escaped" | "green" | "full" | "unknown" }} Entry
+ */
+
+/**
+ * @param {any} report
+ * @returns {Entry["outcome"]}
+ */
+function classify(report) {
+  if (!report || report.select_mode !== "report" || report.ran !== "full") {
+    return "unknown";
+  }
+  if (report.mode !== "subset") {
+    return "full";
+  }
+  if (report.would_have_missed === true) {
+    return "escaped";
+  }
+  if (report.would_have_missed !== false) {
+    return "unknown";
+  }
+  if (typeof report.failures === "number") {
+    return report.failures > 0 ? "caught" : "green";
+  }
+  // Reports from v0.4 do not say whether anything failed.
+  return "unknown";
+}
+
+/**
+ * One-sided 95% Clopper-Pearson upper bound on a binomial rate.
+ * @param {number} hits
+ * @param {number} trials
+ */
+function upperBound(hits, trials) {
+  if (trials <= 0 || hits >= trials) {
+    return 1;
+  }
+  if (hits === 0) {
+    return 1 - Math.pow(0.05, 1 / trials);
+  }
+  /** @param {number} p */
+  const cdf = (p) => {
+    let logTerm = trials * Math.log1p(-p);
+    let sum = Math.exp(logTerm);
+    for (let k = 1; k <= hits; k += 1) {
+      logTerm += Math.log((trials - k + 1) / k) + Math.log(p) - Math.log1p(-p);
+      sum += Math.exp(logTerm);
+    }
+    return sum;
+  };
+  let low = hits / trials;
+  let high = 1;
+  for (let i = 0; i < 60; i += 1) {
+    const mid = (low + high) / 2;
+    if (cdf(mid) > 0.05) {
+      low = mid;
+    } else {
+      high = mid;
+    }
+  }
+  return high;
+}
+
+/** @param {Entry[]} entries */
+function summarize(entries) {
+  /** @type {Record<string, number>} */
+  const counts = { caught: 0, escaped: 0, green: 0, full: 0, unknown: 0 };
+  for (const entry of entries) {
+    counts[entry.outcome in counts ? entry.outcome : "unknown"] += 1;
+  }
+  const informative = counts.caught + counts.escaped;
+  return {
+    runs: entries.length,
+    informative_runs: informative,
+    escapes: counts.escaped,
+    escape_rate: informative ? counts.escaped / informative : null,
+    upper_bound_95: upperBound(counts.escaped, informative),
+    green_runs: counts.green,
+    full_suite_runs: counts.full,
+    unknown_runs: counts.unknown,
+  };
+}
+
+/**
+ * @param {Entry[]} entries
+ * @param {number | null} [limit]
+ */
+function aggregate(entries, limit) {
+  const summary = summarize(entries);
+  return { ...summary, max_escape_rate: limit == null ? null : limit, within_limit: limit == null ? null : summary.upper_bound_95 <= limit };
+}
+
+/** @param {ReturnType<typeof aggregate>} agg */
+function describe(agg) {
+  const pct = (/** @type {number} */ v) => `${(v * 100).toFixed(1)}%`;
+  const rate = agg.escape_rate == null ? "n/a" : pct(agg.escape_rate);
+  return `escape rate ${rate} (${agg.escapes} of ${agg.informative_runs} failing subset runs), 95% upper bound ${pct(agg.upper_bound_95)}; ${agg.runs} runs scored`;
+}
+
+/**
+ * @param {string} dir
+ * @param {string} repository
+ */
+function ledgerPath(dir, repository) {
+  return path.join(dir, `${crypto.createHash("sha256").update(repository).digest("hex").slice(0, 16)}.jsonl`);
+}
+
+/**
+ * @param {string} file
+ * @returns {Entry[]}
+ */
+function readLedger(file) {
+  if (!file || !fs.existsSync(file)) {
+    return [];
+  }
+  /** @type {Map<string, Entry>} */
+  const byId = new Map();
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    if (!line.trim()) {
+      continue;
+    }
+    try {
+      const entry = JSON.parse(line);
+      if (entry && typeof entry.id === "string") {
+        byId.set(entry.id, entry);
+      }
+    } catch {
+      byId.set(`corrupt-${byId.size}`, { id: "corrupt", at: "", outcome: "unknown" });
+    }
+  }
+  return [...byId.values()];
+}
+
+/**
+ * @param {any} report
+ * @param {string} fallbackId
+ * @returns {Entry}
+ */
+function toEntry(report, fallbackId) {
+  const id = report && report.run_id ? `${report.run_id}/${report.run_attempt || 1}/${report.job || ""}` : fallbackId;
+  return { id, at: new Date().toISOString(), outcome: classify(report) };
+}
+
+/**
+ * @param {string} file
+ * @param {any} report
+ */
+function appendLedger(file, report) {
+  const entry = toEntry(report, crypto.randomUUID());
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, `${JSON.stringify(entry)}\n`);
+  const entries = readLedger(file);
+  if (entries.length > MAX_ENTRIES) {
+    const kept = entries.slice(-MAX_ENTRIES);
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, kept.map((item) => `${JSON.stringify(item)}\n`).join(""));
+    fs.renameSync(tmp, file);
+    return kept;
+  }
+  return entries;
+}
+
+/**
+ * Collect scored reports from test-select.json or ci-summary.json files.
+ * @param {string[]} inputs
+ */
+function collectReports(inputs) {
+  /** @type {Map<string, Entry>} */
+  const byId = new Map();
+  for (const input of inputs) {
+    const files = fs.statSync(input).isDirectory() ? walkFiles(input, (f) => /\.jsonl?$/.test(f)) : [input];
+    for (const file of files) {
+      if (file.endsWith(".jsonl")) {
+        readLedger(file).forEach((entry, i) => byId.set(entry.id === "corrupt" ? `${file}#${i}` : entry.id, entry));
+        continue;
+      }
+      let doc;
+      try {
+        doc = JSON.parse(fs.readFileSync(file, "utf8"));
+      } catch {
+        byId.set(file, { id: file, at: "", outcome: "unknown" });
+        continue;
+      }
+      const report = doc && doc.test_selection ? { run_id: doc.run_id, run_attempt: doc.run_attempt, ...doc.test_selection } : doc;
+      if (!report || !("would_have_missed" in report)) {
+        continue;
+      }
+      const entry = toEntry(report, file);
+      byId.set(entry.id, entry);
+    }
+  }
+  return [...byId.values()];
+}
+
+module.exports = { classify, upperBound, aggregate, describe, ledgerPath, readLedger, appendLedger, collectReports };
 
 
 /***/ },
@@ -984,6 +1742,68 @@ function matchesAny(relPath, patterns) {
 }
 
 module.exports = { globToRegExp, matchesAny };
+
+
+/***/ },
+
+/***/ 62
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+const fs = __nccwpck_require__(24);
+const path = __nccwpck_require__(760);
+
+/**
+ * @param {string} filePath
+ * @param {unknown} fallback
+ * @returns {unknown}
+ */
+function readJson(filePath, fallback) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return fallback;
+  }
+  return JSON.parse(fs.readFileSync(filePath, "utf8"));
+}
+
+/**
+ * @param {string} filePath
+ * @param {unknown} value
+ */
+function writeJson(filePath, value) {
+  fs.mkdirSync(path.dirname(path.resolve(filePath)), { recursive: true });
+  fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+}
+
+/**
+ * @param {string} dir
+ * @param {(full: string) => boolean} [predicate]
+ * @returns {string[]}
+ */
+function walkFiles(dir, predicate) {
+  /** @type {string[]} */
+  const out = [];
+  if (!dir || !fs.existsSync(dir)) {
+    return out;
+  }
+  /**
+   * @param {string} current
+   */
+  const walk = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (!predicate || predicate(full)) {
+        out.push(full);
+      }
+    }
+  };
+  walk(dir);
+  return out.sort();
+}
+
+module.exports = { readJson, writeJson, walkFiles };
 
 
 /***/ },
@@ -1306,7 +2126,7 @@ module.exports = { parseJunit, parseJunitCounts, parseJunitFailedCases, suiteNam
 
 
 const fs = __nccwpck_require__(24);
-const { parseJunitFailedCases, stripBom } = __nccwpck_require__(664);
+const { parseJunitFailedCases, parseJunitCounts, stripBom } = __nccwpck_require__(664);
 
 /**
  * @param {string} value
@@ -1378,7 +2198,7 @@ function cargoFailureSelected(failure, selected) {
  *
  * @param {{ mode?: string, selected?: unknown, language?: string }} selection
  * @param {string} junitPath
- * @returns {{ would_have_missed: boolean | null, missed_tests: string[], junit_status: string, ran: string }}
+ * @returns {{ would_have_missed: boolean | null, missed_tests: string[], junit_status: string, ran: string, failures?: number | null }}
  */
 function scoreWouldHaveMissed(selection, junitPath) {
   const ran = "full";
@@ -1398,10 +2218,15 @@ function scoreWouldHaveMissed(selection, junitPath) {
   const selectedRaw = selection && Array.isArray(selection.selected) ? selection.selected : [];
   const selected = selectedRaw.map((item) => String(item));
   if (mode !== "subset" || selected.length === 0) {
-    return { would_have_missed: false, missed_tests: [], junit_status: "counted", ran };
+    return { would_have_missed: false, missed_tests: [], junit_status: "counted", ran, failures: parseJunitFailedCases(xml).length };
   }
   const language = String((selection && selection.language) || "pytest");
   const failures = parseJunitFailedCases(xml);
+  const counts = parseJunitCounts(xml);
+  if (counts.status !== "counted" || (counts.failed || 0) > failures.length) {
+    // Failures that cannot be attributed to a test case cannot be scored.
+    return { would_have_missed: null, missed_tests: [], junit_status: "unattributed", ran, failures: counts.failed };
+  }
   /** @type {string[]} */
   const missed = [];
   for (const failure of failures) {
@@ -1416,6 +2241,7 @@ function scoreWouldHaveMissed(selection, junitPath) {
     missed_tests: missed,
     junit_status: "counted",
     ran,
+    failures: failures.length,
   };
 }
 
@@ -1448,7 +2274,7 @@ function reportReuseLookup(decision) {
 function scoreReuseMatch(input) {
   const real = String((input && input.real_result) || "").toLowerCase();
   const realResult = real === "success" ? "success" : real === "cancelled" ? "cancelled" : "failure";
-  if (!input || !input.would_reuse) {
+  if (!input || !input.would_reuse || realResult === "cancelled") {
     return { real_result: realResult, reuse_would_have_been_correct: null };
   }
   return {
@@ -1463,6 +2289,410 @@ module.exports = {
   scoreReuseMatch,
   pytestFailureSelected,
   cargoFailureSelected,
+};
+
+
+/***/ },
+
+/***/ 44
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+// Authenticated, namespaced store for passing results.
+//
+// Records written by runs on the protected branch live in `protected`. Every
+// other run writes to a namespace of its own ref and may read `protected`.
+// Protected runs read only `protected`, so a pull request can never supply a
+// result that the default branch reuses.
+
+const crypto = __nccwpck_require__(598);
+const fs = __nccwpck_require__(24);
+const path = __nccwpck_require__(760);
+const { canonicalize } = __nccwpck_require__(220);
+const { parseJunitCounts } = __nccwpck_require__(664);
+const { parseWorkCountFile } = __nccwpck_require__(818);
+
+const STORE_VERSION = 2;
+const DEFAULT_MAX_AGE_HOURS = 168;
+const PROTECTED_EVENTS = new Set(["push", "schedule", "workflow_dispatch"]);
+const ARTIFACTS = /** @type {const} */ ([
+  ["junit", "junitPath", ".junit.xml"],
+  ["work_count", "workCountPath", ".work-count.json"],
+]);
+
+/** @param {string | Buffer} data */
+function sha256(data) {
+  return crypto.createHash("sha256").update(data).digest("hex");
+}
+
+/**
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {{ present: boolean, payload: any }}
+ */
+function readEvent(env) {
+  const file = env.GITHUB_EVENT_PATH || "";
+  if (!file) {
+    return { present: false, payload: null };
+  }
+  try {
+    return { present: true, payload: JSON.parse(fs.readFileSync(file, "utf8")) };
+  } catch {
+    return { present: true, payload: null };
+  }
+}
+
+/**
+ * True when a run may carry code from outside the repository. An event that
+ * cannot be read, or a deleted head repository, counts as foreign.
+ * @param {NodeJS.ProcessEnv} env
+ */
+function isForeignRun(env) {
+  const event = String(env.GITHUB_EVENT_NAME || "");
+  const repo = String(env.GITHUB_REPOSITORY || "");
+  if (String(env.CI_FORK_PR || "") === "true") {
+    return true;
+  }
+  const isPull = event === "pull_request" || event === "pull_request_target";
+  if (!isPull && event !== "workflow_run") {
+    return false;
+  }
+  const declared = String(env.GITHUB_HEAD_REF_REPO || env.CI_FORK_REPO || "");
+  if (declared && declared !== repo) {
+    return true;
+  }
+  const { present, payload } = readEvent(env);
+  if (!present) {
+    return event !== "pull_request";
+  }
+  if (!payload || typeof payload !== "object") {
+    return true;
+  }
+  const head = isPull
+    ? payload.pull_request && payload.pull_request.head && payload.pull_request.head.repo
+    : payload.workflow_run && payload.workflow_run.head_repository;
+  return !head || !repo || String(head.full_name || "") !== repo;
+}
+
+/**
+ * @typedef {{ tier: "protected" | "scoped", namespace: string, readable: string[], event: string, ref: string }} Trust
+ */
+
+/**
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} [integrationBranch]
+ * @returns {Trust}
+ */
+function trustFor(env, integrationBranch) {
+  const event = String(env.GITHUB_EVENT_NAME || "");
+  const ref = String(env.GITHUB_REF || "");
+  const { payload } = readEvent(env);
+  const fallback = payload && payload.repository && payload.repository.default_branch;
+  const branch = String(integrationBranch || fallback || "main").replace(/^refs\/heads\//, "");
+  if (PROTECTED_EVENTS.has(event) && ref === `refs/heads/${branch}` && !isForeignRun(env)) {
+    return { tier: "protected", namespace: "protected", readable: ["protected"], event, ref };
+  }
+  // Without a ref there is no stable identity, so scope to the run.
+  const scope = ref || `run:${env.GITHUB_RUN_ID || "local"}`;
+  const namespace = `scoped-${sha256(scope).slice(0, 24)}`;
+  return { tier: "scoped", namespace, readable: ["protected", namespace], event, ref };
+}
+
+/**
+ * @param {string} root
+ * @param {string} repository
+ * @param {string} namespace
+ */
+function namespaceDir(root, repository, namespace) {
+  return path.join(root, `v${STORE_VERSION}`, sha256(repository).slice(0, 16), namespace);
+}
+
+/**
+ * @param {string} file
+ * @param {string | Buffer} data
+ * @param {number} [mode]
+ */
+function writeAtomic(file, data, mode) {
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, data, { mode: mode || 0o644 });
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * Per-namespace HMAC key. A caller-supplied key wins; otherwise one is
+ * generated beside the records on first write.
+ * @param {string} dir
+ * @param {string} namespace
+ * @param {string} supplied
+ * @param {boolean} create
+ * @returns {Buffer | null}
+ */
+function storeKey(dir, namespace, supplied, create) {
+  if (supplied) {
+    return crypto.createHmac("sha256", supplied).update(`ci-workflows/reuse/${namespace}`).digest();
+  }
+  const file = path.join(dir, "hmac.key");
+  if (!fs.existsSync(file)) {
+    if (!create) {
+      return null;
+    }
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = `${file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    fs.writeFileSync(tmp, crypto.randomBytes(32).toString("hex"), { mode: 0o600 });
+    try {
+      fs.linkSync(tmp, file);
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err).code !== "EEXIST") {
+        throw err;
+      }
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
+  }
+  const text = fs.readFileSync(file, "utf8").trim();
+  if (!/^[0-9a-f]{64}$/.test(text)) {
+    throw new Error("reuse store key is unreadable");
+  }
+  return Buffer.from(text, "hex");
+}
+
+/**
+ * @param {Record<string, unknown>} record
+ * @param {Buffer} key
+ */
+function recordMac(record, key) {
+  const copy = { ...record };
+  delete copy.record_hmac;
+  return crypto.createHmac("sha256", key).update(JSON.stringify(canonicalize(copy))).digest("hex");
+}
+
+/**
+ * Why a report cannot back a passing result, or "".
+ * @param {string} kind
+ * @param {Buffer} data
+ */
+function reportProblem(kind, data) {
+  const text = data.toString("utf8");
+  if (kind === "junit") {
+    const counts = parseJunitCounts(text);
+    if ((counts.failed || 0) > 0) {
+      return `JUnit report contains ${counts.failed} failed tests`;
+    }
+    return counts.status === "counted" ? "" : "JUnit report is unreadable";
+  }
+  const count = parseWorkCountFile(text);
+  if ((count.failed || 0) > 0) {
+    return `work count contains ${count.failed} failed tests`;
+  }
+  return count.status === "error" ? "work count is unreadable" : "";
+}
+
+/**
+ * @typedef {{ root: string, repository: string, trust: Trust, hmacKey?: string, maxAgeHours?: number, now?: number }} Store
+ * @typedef {{ junitPath?: string, workCountPath?: string }} ArtifactPaths
+ */
+
+/** @param {Store} store */
+function maxAgeMs(store) {
+  const hours = store.maxAgeHours == null ? DEFAULT_MAX_AGE_HOURS : store.maxAgeHours;
+  return hours * 3600 * 1000;
+}
+
+/**
+ * @param {Store} store
+ * @param {{ key: string, run_id: string, run_attempt: number, commit: string }} fields
+ * @param {ArtifactPaths} artifacts
+ */
+function saveRecord(store, fields, artifacts) {
+  /** @type {Record<string, string>} */
+  const hashes = {};
+  /** @type {[string, Buffer][]} */
+  const pending = [];
+  for (const [kind, prop, suffix] of ARTIFACTS) {
+    const src = artifacts[prop];
+    if (src && fs.existsSync(src)) {
+      const data = fs.readFileSync(src);
+      const problem = reportProblem(kind, data);
+      if (problem) {
+        throw new Error(`not recorded: ${problem}`);
+      }
+      hashes[kind] = sha256(data);
+      pending.push([`${fields.key}${suffix}`, data]);
+    }
+  }
+  const dir = namespaceDir(store.root, store.repository, store.trust.namespace);
+  fs.mkdirSync(dir, { recursive: true });
+  const key = /** @type {Buffer} */ (storeKey(dir, store.trust.namespace, store.hmacKey || "", true));
+  const now = store.now == null ? Date.now() : store.now;
+  /** @type {Record<string, unknown>} */
+  const record = {
+    store_version: STORE_VERSION,
+    ...fields,
+    result: "success",
+    repository: store.repository,
+    tier: store.trust.tier,
+    namespace: store.trust.namespace,
+    event: store.trust.event,
+    ref: store.trust.ref,
+    created: new Date(now).toISOString(),
+    artifacts: hashes,
+  };
+  record.record_hmac = recordMac(record, key);
+  for (const [name, data] of pending) {
+    writeAtomic(path.join(dir, name), data);
+  }
+  writeAtomic(path.join(dir, `${fields.key}.json`), `${JSON.stringify(record, null, 2)}\n`);
+  pruneExpired(path.dirname(dir), now - maxAgeMs(store));
+  return record;
+}
+
+/**
+ * @param {string} repoDir
+ * @param {number} cutoff
+ */
+function pruneExpired(repoDir, cutoff) {
+  try {
+    for (const ns of fs.readdirSync(repoDir)) {
+      const dir = path.join(repoDir, ns);
+      for (const name of fs.readdirSync(dir)) {
+        const file = path.join(dir, name);
+        if (name !== "hmac.key" && fs.statSync(file).mtimeMs < cutoff) {
+          fs.rmSync(file, { force: true });
+        }
+      }
+    }
+  } catch {
+    // Pruning is best effort. Expired records are rejected on read anyway.
+  }
+}
+
+/**
+ * @param {Store} store
+ * @param {string} namespace
+ * @param {string} key
+ * @returns {{ record: any, tampered: boolean, reason: string }}
+ */
+function readFrom(store, namespace, key) {
+  const dir = namespaceDir(store.root, store.repository, namespace);
+  const file = path.join(dir, `${key}.json`);
+  if (!fs.existsSync(file)) {
+    return { record: null, tampered: false, reason: "" };
+  }
+  const tampered = { record: null, tampered: true, reason: "reuse record failed integrity check" };
+  let record;
+  try {
+    record = JSON.parse(fs.readFileSync(file, "utf8"));
+    const secret = storeKey(dir, namespace, store.hmacKey || "", false);
+    if (!record || typeof record !== "object" || !secret || !/^[0-9a-f]{64}$/.test(String(record.record_hmac))) {
+      return tampered;
+    }
+    if (!crypto.timingSafeEqual(Buffer.from(record.record_hmac, "hex"), Buffer.from(recordMac(record, secret), "hex"))) {
+      return tampered;
+    }
+  } catch {
+    return tampered;
+  }
+  const tier = namespace === "protected" ? "protected" : "scoped";
+  if (
+    record.store_version !== STORE_VERSION ||
+    record.key !== key ||
+    record.result !== "success" ||
+    record.repository !== store.repository ||
+    record.namespace !== namespace ||
+    record.tier !== tier ||
+    (tier === "protected" && !PROTECTED_EVENTS.has(record.event))
+  ) {
+    return tampered;
+  }
+  const age = (store.now == null ? Date.now() : store.now) - Date.parse(record.created);
+  if (!(age >= -300000 && age <= maxAgeMs(store))) {
+    return { record: null, tampered: false, reason: "reuse record expired" };
+  }
+  return { record, tampered: false, reason: "" };
+}
+
+/**
+ * @param {Store} store
+ * @param {string} key
+ */
+function findRecord(store, key) {
+  let miss = { record: /** @type {any} */ (null), tampered: false, reason: "" };
+  for (const namespace of store.trust.readable) {
+    const found = readFrom(store, namespace, key);
+    if (found.record) {
+      return found;
+    }
+    if (found.tampered || (found.reason && !miss.reason)) {
+      miss = found;
+    }
+  }
+  return miss;
+}
+
+/**
+ * Check, and unless `dryRun` restore, the artifacts behind a record.
+ * @param {Store} store
+ * @param {any} record
+ * @param {ArtifactPaths} artifacts
+ * @param {boolean} [dryRun]
+ * @returns {{ ok: boolean, reason: string }}
+ */
+function restoreRecord(store, record, artifacts, dryRun) {
+  const dir = namespaceDir(store.root, store.repository, record.namespace);
+  const hashes = record.artifacts || {};
+  /** @type {Record<string, Buffer>} */
+  const data = {};
+  for (const [kind, , suffix] of ARTIFACTS) {
+    if (!hashes[kind]) {
+      continue;
+    }
+    const src = path.join(dir, `${record.key}${suffix}`);
+    const body = fs.existsSync(src) ? fs.readFileSync(src) : null;
+    if (!body || sha256(body) !== hashes[kind]) {
+      return { ok: false, reason: `reused ${kind} report failed integrity check` };
+    }
+    const problem = reportProblem(kind, body);
+    if (problem) {
+      return { ok: false, reason: `reused ${problem}` };
+    }
+    data[kind] = body;
+  }
+  if (artifacts.junitPath && !data.junit) {
+    const count = data.work_count && artifacts.workCountPath ? parseWorkCountFile(data.work_count.toString("utf8")) : null;
+    if (!count || count.status !== "counted" || !((count.executed || 0) > 0)) {
+      return { ok: false, reason: "reused JUnit report is missing" };
+    }
+  }
+  if (artifacts.workCountPath && !data.work_count) {
+    return { ok: false, reason: "reused work count is missing" };
+  }
+  if (!dryRun) {
+    for (const [kind, prop] of ARTIFACTS) {
+      const dest = artifacts[prop];
+      if (!dest) {
+        continue;
+      }
+      if (data[kind]) {
+        fs.mkdirSync(path.dirname(path.resolve(dest)), { recursive: true });
+        writeAtomic(dest, data[kind]);
+      } else {
+        fs.rmSync(dest, { force: true });
+      }
+    }
+  }
+  return { ok: true, reason: `reused from run ${record.run_id}` };
+}
+
+module.exports = {
+  DEFAULT_MAX_AGE_HOURS,
+  isForeignRun,
+  trustFor,
+  namespaceDir,
+  recordMac,
+  saveRecord,
+  findRecord,
+  restoreRecord,
+  writeAtomic,
 };
 
 
@@ -1755,6 +2985,159 @@ module.exports = {
 
 /***/ },
 
+/***/ 556
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+const { stripBom } = __nccwpck_require__(664);
+
+/**
+ * @param {unknown} text
+ * @returns {string}
+ */
+function normalize(text) {
+  return stripBom(text).replace(/\r\n/g, "\n").replace(/\u001b\[[0-9;]*m/g, "");
+}
+
+/**
+ * Cargo test harness summaries. `--list` output has no `test result:` line and
+ * does not count as executed.
+ *
+ * @param {unknown} text
+ * @returns {{ status: "counted" | "no-report" | "error", executed: number | null, skipped: number | null, failed: number | null, message: string }}
+ */
+function parseCargoCounts(text) {
+  const body = normalize(text);
+  if (!body.trim()) {
+    return { status: "no-report", executed: null, skipped: null, failed: null, message: "cargo output is empty" };
+  }
+  const re = /test result:\s+\w+\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;/gi;
+  let match;
+  let passed = 0;
+  let failed = 0;
+  let ignored = 0;
+  let found = 0;
+  while ((match = re.exec(body))) {
+    found += 1;
+    passed += Number(match[1]);
+    failed += Number(match[2]);
+    ignored += Number(match[3]);
+  }
+  if (!found) {
+    return {
+      status: "no-report",
+      executed: null,
+      skipped: null,
+      failed: null,
+      message: "cargo output has no test result summary",
+    };
+  }
+  return {
+    status: "counted",
+    executed: passed + failed,
+    skipped: ignored,
+    failed,
+    message: "cargo test result lines",
+  };
+}
+
+/**
+ * @param {unknown} text
+ * @returns {{ status: "counted" | "no-report" | "error", executed: number | null, skipped: number | null, failed: number | null, message: string }}
+ */
+function parsePytestCounts(text) {
+  const body = normalize(text);
+  if (!body.trim()) {
+    return { status: "no-report", executed: null, skipped: null, failed: null, message: "pytest output is empty" };
+  }
+  const part = "\\d+ (?:passed|failed|skipped|errors?|xfailed|xpassed|warnings?|deselected|rerun|subtests? passed)";
+  const tail = " in [0-9.]+s(?: \\([0-9:]+\\))?";
+  const summaryRe = new RegExp(
+    `^[ \\t]*(?:=+[ \\t]*(.+?)${tail}[ \\t]*=+|((?:${part})(?:, ${part})*)${tail})[ \\t]*$`,
+    "gm",
+  );
+  let executed = 0;
+  let failed = 0;
+  let skipped = 0;
+  let found = 0;
+  let counted = 0;
+  let match;
+  while ((match = summaryRe.exec(body))) {
+    found += 1;
+    const line = match[1] || match[2];
+    /**
+     * @param {string} label
+     */
+    const grab = (label) => {
+      const hit = line.match(new RegExp(`(?:^|,\\s*)(\\d+)\\s+${label}(?:,|$)`));
+      return hit ? Number(hit[1]) : 0;
+    };
+    const lineFailed = grab("failed") + grab("errors?");
+    const lineSkipped = grab("skipped");
+    const lineExecuted = grab("passed") + grab("xfailed") + grab("xpassed") + lineFailed;
+    if (lineExecuted + lineSkipped > 0 || /\\d+ (?:passed|failed|skipped|error)/.test(line)) {
+      counted += 1;
+    }
+    executed += lineExecuted;
+    failed += lineFailed;
+    skipped += lineSkipped;
+  }
+  if (counted) {
+    return { status: "counted", executed, skipped, failed, message: "pytest summary line" };
+  }
+  if (/no tests ran/i.test(body) || /collected 0 items/i.test(body)) {
+    return { status: "counted", executed: 0, skipped: 0, failed: 0, message: "pytest collected no tests" };
+  }
+  return {
+    status: "no-report",
+    executed: null,
+    skipped: null,
+    failed: null,
+    message: found ? "pytest summary has no counts" : "pytest summary line is missing",
+  };
+}
+
+/**
+ * @param {unknown} text
+ * @param {string} [kind]
+ * @returns {{ status: "counted" | "no-report" | "error", executed: number | null, skipped: number | null, failed: number | null, message: string }}
+ */
+function parseRunnerOutput(text, kind) {
+  const label = String(kind || "").trim().toLowerCase();
+  if (label && label !== "pytest" && label !== "cargo") {
+    throw new Error(`runner-kind must be cargo, pytest, or empty; got ${JSON.stringify(kind)}`);
+  }
+  if (label === "pytest") {
+    return parsePytestCounts(text);
+  }
+  if (label === "cargo" || !label) {
+    const cargo = parseCargoCounts(text);
+    if (label === "cargo") {
+      return cargo;
+    }
+    if (cargo.status !== "no-report") {
+      const pytest = parsePytestCounts(text);
+      if (pytest.status === "counted" && pytest.executed) {
+        return {
+          status: "counted",
+          executed: (cargo.executed || 0) + pytest.executed,
+          skipped: (cargo.skipped || 0) + (pytest.skipped || 0),
+          failed: (cargo.failed || 0) + (pytest.failed || 0),
+          message: "cargo and pytest summaries",
+        };
+      }
+      return cargo;
+    }
+  }
+  return parsePytestCounts(text);
+}
+
+module.exports = { parseCargoCounts, parsePytestCounts, parseRunnerOutput };
+
+
+/***/ },
+
 /***/ 219
 (module, __unused_webpack_exports, __nccwpck_require__) {
 
@@ -1765,6 +3148,7 @@ const fs = __nccwpck_require__(24);
 const path = __nccwpck_require__(760);
 const { spawnSync } = __nccwpck_require__(421);
 const { matchesAny } = __nccwpck_require__(300);
+const { InputError } = __nccwpck_require__(357);
 const { sha256Canonical, fileSha256 } = __nccwpck_require__(220);
 const {
   CARGO_FULL_SUITE_PATHS,
@@ -1864,7 +3248,43 @@ function parseConfig(raw) {
     extra_full_suite_paths: extraFull,
     map_path: String(src.map_path || ".ci/test-select-map.json"),
     plugin: src.plugin ? String(src.plugin) : "",
+    dynamic_imports: parseDynamicImports(src.dynamic_imports),
+    max_escape_rate: parseEscapeLimit(src.max_escape_rate),
   };
+}
+
+/**
+ * Declared targets for files that load code dynamically (#25).
+ * @param {unknown} raw
+ * @returns {Record<string, string[]>}
+ */
+function parseDynamicImports(raw) {
+  if (raw == null) {
+    return {};
+  }
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new InputError("dynamic_imports must map a file to a list of globs");
+  }
+  /** @type {Record<string, string[]>} */
+  const out = {};
+  for (const [file, globs] of Object.entries(raw)) {
+    if (!Array.isArray(globs) || !globs.length || globs.some((glob) => typeof glob !== "string" || !glob)) {
+      throw new InputError(`dynamic_imports[${JSON.stringify(file)}] must be a non-empty list of globs`);
+    }
+    out[file.replace(/\\/g, "/")] = globs;
+  }
+  return out;
+}
+
+/** @param {unknown} raw */
+function parseEscapeLimit(raw) {
+  if (raw == null) {
+    return null;
+  }
+  if (typeof raw !== "number" || !(raw > 0 && raw < 1)) {
+    throw new InputError(`max_escape_rate must be a number between 0 and 1; got ${JSON.stringify(raw)}`);
+  }
+  return raw;
 }
 
 /**
@@ -1897,12 +3317,15 @@ function detectEnvironment(language) {
   };
 }
 
+/** @typedef {{ ok: boolean, imports: string[], error?: string, spawns?: boolean, refs?: string[] }} ScanRow */
+
 /**
  * @param {string} workdir
  * @param {string[]} files
- * @returns {Record<string, { ok: boolean, imports: string[], error?: string }>}
+ * @param {string[]} [allowDynamic]
+ * @returns {Record<string, ScanRow>}
  */
-function scanImports(workdir, files) {
+function scanImports(workdir, files, allowDynamic) {
   if (!files.length) {
     return {};
   }
@@ -1911,16 +3334,20 @@ function scanImports(workdir, files) {
     __nccwpck_require__.ab + "pytest_imports1.py",
   ];
   const script = scriptCandidates.find((candidate) => fs.existsSync(candidate)) || scriptCandidates[0];
-  const result = spawnSync("python3", [script, ...files.map((rel) => path.resolve(workdir, rel))], {
+  const result = spawnSync("python3", [script, "--stdin"], {
     encoding: "utf8",
     cwd: workdir,
-    maxBuffer: 20 * 1024 * 1024,
+    maxBuffer: 100 * 1024 * 1024,
+    input: JSON.stringify({
+      files: files.map((rel) => path.resolve(workdir, rel)),
+      allow_dynamic: (allowDynamic || []).map((rel) => path.resolve(workdir, rel)),
+    }),
   });
   if (result.status !== 0) {
     throw new Error(`import scan failed: ${result.stderr || result.stdout || "python3 error"}`);
   }
   const parsed = JSON.parse(result.stdout || "{}");
-  /** @type {Record<string, { ok: boolean, imports: string[], error?: string }>} */
+  /** @type {Record<string, ScanRow>} */
   const out = {};
   for (const rel of files) {
     const abs = path.resolve(workdir, rel);
@@ -1928,7 +3355,12 @@ function scanImports(workdir, files) {
     if (!row || row.ok !== true) {
       out[rel] = { ok: false, imports: [], error: row && row.error ? String(row.error) : "unreadable" };
     } else {
-      out[rel] = { ok: true, imports: Array.isArray(row.imports) ? row.imports.map(String) : [] };
+      out[rel] = {
+        ok: true,
+        imports: Array.isArray(row.imports) ? row.imports.map(String) : [],
+        spawns: row.spawns === true,
+        refs: Array.isArray(row.refs) ? row.refs.map(String) : [],
+      };
     }
   }
   return out;
@@ -2015,7 +3447,7 @@ function buildMap(workdir, config, meta) {
     throw new Error(`no selector for language ${config.language}`);
   }
   const { sources, tests } = collectPythonFiles(workdir, config);
-  const scanned = scanImports(workdir, [...sources, ...tests]);
+  const scanned = scanImports(workdir, [...sources, ...tests], Object.keys(config.dynamic_imports || {}));
   for (const rel of [...sources, ...tests]) {
     if (!scanned[rel] || !scanned[rel].ok) {
       throw new Error(`cannot parse ${rel}: ${(scanned[rel] && scanned[rel].error) || "unknown"}`);
@@ -2101,9 +3533,9 @@ function changedFiles(workdir, baseSha) {
   if (present.status !== 0) {
     return { ok: false, files: [], reason: "base commit is not available" };
   }
-  const diff = spawnSync("git", ["diff", "--name-only", `${baseSha}...HEAD`], { cwd: workdir, encoding: "utf8" });
+  const diff = spawnSync("git", ["diff", "--name-only", "--relative", "--no-renames", `${baseSha}...HEAD`], { cwd: workdir, encoding: "utf8" });
   if (diff.status !== 0) {
-    const fallback = spawnSync("git", ["diff", "--name-only", baseSha], { cwd: workdir, encoding: "utf8" });
+    const fallback = spawnSync("git", ["diff", "--name-only", "--relative", "--no-renames", baseSha], { cwd: workdir, encoding: "utf8" });
     if (fallback.status !== 0) {
       return { ok: false, files: [], reason: "changed file list is unavailable" };
     }
@@ -2126,41 +3558,86 @@ function changedFiles(workdir, baseSha) {
   };
 }
 
+const SKIP_OUTSIDE = /(^|\/)(\.venv|venv|\.tox|\.nox|site-packages|__pycache__)\//;
+
 /**
- * @param {Record<string, { imports: string[] }>} sources
- * @param {Record<string, { imports: string[] }>} tests
- * @param {Record<string, { imports: string[] }>} [conftests]
+ * Python files that can carry a dependency. Outside the configured roots,
+ * only tracked files count, so generated environments are not scanned.
+ * @param {string} workdir
+ * @param {ReturnType<typeof parseConfig>} config
  */
-function reverseDeps(sources, tests, conftests) {
-  const aliasIndex = buildAliasIndex(
-    Object.fromEntries(Object.entries(sources).map(([rel, row]) => [rel, row.imports])),
-    Object.keys(sources),
+function graphFiles(workdir, config) {
+  const { sources, tests, allPy } = collectPythonFiles(workdir, config);
+  const listed = spawnSync("git", ["ls-files", "-z", "--", "*.py"], { cwd: workdir, encoding: "utf8", maxBuffer: 100 * 1024 * 1024 });
+  const tracked = listed.status === 0 ? new Set(listed.stdout.split("\0")) : null;
+  const core = new Set([...sources, ...tests]);
+  const helpers = allPy.filter(
+    (rel) =>
+      !core.has(rel) &&
+      path.basename(rel) !== "conftest.py" &&
+      (underRoots(rel, config.test_roots) || (tracked ? tracked.has(rel) : !SKIP_OUTSIDE.test(rel))),
   );
+  return { core, helpers };
+}
+
+/**
+ * Reverse dependency graph over every Python file in the tree.
+ * @param {Record<string, ScanRow>} rows
+ * @param {Record<string, string[]>} declared
+ * @returns {{ importedBy: Record<string, Set<string>>, spawners: string[] }}
+ */
+function reverseDeps(rows, declared) {
+  const files = Object.keys(rows);
+  const aliasIndex = buildAliasIndex({}, files);
   /** @type {Record<string, Set<string>>} */
   const importedBy = {};
+  /** @type {string[]} */
+  const spawners = [];
   /**
+   * @param {string} target
    * @param {string} from
-   * @param {string[]} imports
    */
-  const add = (from, imports) => {
-    for (const name of imports) {
-      const hits = aliasIndex[name] || aliasIndex[name.split(".")[0]] || [];
-      for (const target of hits) {
-        importedBy[target] = importedBy[target] || new Set();
-        importedBy[target].add(from);
-      }
+  const link = (target, from) => {
+    if (target !== from) {
+      importedBy[target] = importedBy[target] || new Set();
+      importedBy[target].add(from);
     }
   };
-  for (const [rel, row] of Object.entries(sources)) {
-    add(rel, row.imports || []);
+  for (const [rel, row] of Object.entries(rows)) {
+    for (const name of row.imports || []) {
+      for (const target of aliasIndex[name] || aliasIndex[name.split(".")[0]] || []) {
+        link(target, rel);
+      }
+    }
+    for (const ref of row.refs || []) {
+      if (ref.endsWith(".py")) {
+        const base = path.posix.basename(ref);
+        for (const target of files) {
+          if (path.posix.basename(target) === base) {
+            link(target, rel);
+          }
+        }
+      } else {
+        const parts = ref.split(".");
+        for (let n = parts.length; n >= 2; n -= 1) {
+          for (const target of aliasIndex[parts.slice(0, n).join(".")] || []) {
+            link(target, rel);
+          }
+        }
+      }
+    }
+    const globs = declared[rel];
+    if (globs) {
+      const targets = files.filter((target) => matchesAny(target, globs));
+      if (!targets.length) {
+        throw new Error(`dynamic_imports for ${rel} matches no files`);
+      }
+      targets.forEach((target) => link(target, rel));
+    } else if (row.spawns) {
+      spawners.push(rel);
+    }
   }
-  for (const [rel, row] of Object.entries(tests)) {
-    add(rel, row.imports || []);
-  }
-  for (const [rel, row] of Object.entries(conftests || {})) {
-    add(rel, row.imports || []);
-  }
-  return importedBy;
+  return { importedBy, spawners };
 }
 
 /**
@@ -2364,36 +3841,42 @@ function selectTests(input) {
   } catch (err) {
     return full(`current tree cannot be mapped: ${err instanceof Error ? err.message : String(err)}`);
   }
-  const pytestMap = /** @type {{ sources: Record<string, { imports: string[] }>, tests: Record<string, { imports: string[] }> }} */ (
-    currentMap
-  );
+  const pytestMap = /** @type {{ tests: Record<string, unknown> }} */ (currentMap);
   const conftestFiles = listConftestFiles(input.workdir);
-  const scannedConftest = scanImports(input.workdir, conftestFiles);
-  /** @type {Record<string, { imports: string[] }>} */
-  const conftests = {};
-  for (const rel of conftestFiles) {
-    if (!scannedConftest[rel] || !scannedConftest[rel].ok) {
-      return full(`cannot parse ${rel}`);
+  const declared = input.config.dynamic_imports || {};
+  const graph = graphFiles(input.workdir, input.config);
+  const scanned = scanImports(input.workdir, [...graph.core, ...graph.helpers, ...conftestFiles], Object.keys(declared));
+  for (const [rel, row] of Object.entries(scanned)) {
+    if (!row.ok) {
+      return full(`cannot parse ${rel}: ${row.error || "unknown"}`);
     }
-    conftests[rel] = { imports: scannedConftest[rel].imports };
   }
-  const importedBy = reverseDeps(pytestMap.sources, pytestMap.tests, conftests);
+  let importedBy;
+  let spawners;
+  try {
+    ({ importedBy, spawners } = reverseDeps(scanned, declared));
+  } catch (err) {
+    return full(err instanceof Error ? err.message : String(err));
+  }
   const testSet = new Set(Object.keys(pytestMap.tests));
   const conftestSet = new Set(conftestFiles);
   /** @type {Set<string>} */
   const selected = new Set();
-  for (const posix of changed) {
-    if (docsOnly && matchesAny(posix, DOCS_ONLY_PATHS)) {
-      continue;
+  const relevant = changed.filter((posix) => !(docsOnly && matchesAny(posix, DOCS_ONLY_PATHS)));
+  // A process launched at run time can execute any module, so code that
+  // launches one is treated as affected by every change.
+  for (const start of relevant.length ? [...relevant, ...spawners] : []) {
+    if (conftestSet.has(start)) {
+      return full(`${start} launches subprocesses`);
     }
-    if (importedByConftest(posix, importedBy, conftestSet)) {
-      return full(`${posix} is imported by conftest.py`);
+    if (importedByConftest(start, importedBy, conftestSet)) {
+      return full(`${start} is imported by conftest.py`);
     }
-    if (testSet.has(posix)) {
-      selected.add(posix);
-      continue;
+    const affected = affectedTests(start, importedBy, testSet);
+    if (!affected.size && relevant.includes(start)) {
+      return full(`${start} maps to no tests`);
     }
-    for (const testFile of affectedTests(posix, importedBy, testSet)) {
+    for (const testFile of affected) {
       selected.add(testFile);
     }
   }
@@ -2412,6 +3895,37 @@ function selectTests(input) {
     args: list.join(" "),
     fail_closed: false,
   };
+}
+
+/**
+ * Why a selection cannot be applied to this command, or "". Mirrors
+ * tools/run-selected-tests.sh so the reported mode is the mode that runs.
+ * @param {string} command
+ * @param {string} shell
+ * @param {string} language
+ * @param {string} args
+ */
+function rewriteProblem(command, shell, language, args) {
+  if (shell === "pwsh") {
+    return "selection is not applied under pwsh";
+  }
+  if (!/^[A-Za-z0-9_./ -]+$/.test(args)) {
+    return "selected names contain characters that need quoting";
+  }
+  const text = command.replace(/\n+$/, "");
+  if (!text) {
+    return "";
+  }
+  if (/[\n;|&<>`#]|\$\(/.test(text)) {
+    return "test command is not a single simple command";
+  }
+  if (language === "cargo" && !text.includes("cargo test")) {
+    return "test command is not cargo test";
+  }
+  if (language === "pytest" && !/\bpytest\b|\bpy\.test\b/.test(text)) {
+    return "test command is not pytest";
+  }
+  return "";
 }
 
 /**
@@ -2447,6 +3961,7 @@ module.exports = {
   buildMap,
   verifyMap,
   selectTests,
+  rewriteProblem,
   writeMap,
   readMap,
   changedFiles,
@@ -2713,6 +4228,88 @@ function treeDigest(workdir, spec) {
 }
 
 module.exports = { isGlob, strictGlob, listTracked, hashFiles, expandInputs, selectFiles, digestBlobs, treeDigest };
+
+
+/***/ },
+
+/***/ 646
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+const { stripBom } = __nccwpck_require__(664);
+
+/**
+ * @param {string} tag
+ * @param {string} name
+ * @returns {string}
+ */
+function attr(tag, name) {
+  const match = tag.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*"([^"]*)"`, "i"));
+  if (match) {
+    return match[1];
+  }
+  const single = tag.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*'([^']*)'`, "i"));
+  return single ? single[1] : "";
+}
+
+/**
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+function parseCount(value) {
+  const text = String(value || "").trim();
+  if (!text || !/^[0-9]+$/.test(text)) {
+    return null;
+  }
+  return Number(text);
+}
+
+/**
+ * @param {unknown} xml
+ * @returns {{ status: "counted" | "error", executed: number | null, skipped: number | null, failed: number | null, message: string }}
+ */
+function parseTrxCounts(xml) {
+  const text = stripBom(xml);
+  if (!String(text).trim()) {
+    return { status: "error", executed: null, skipped: null, failed: null, message: "TRX file is empty" };
+  }
+  const counters = text.match(/<Counters\b([^>]*)\/?>/i);
+  if (!counters) {
+    return { status: "error", executed: null, skipped: null, failed: null, message: "TRX file has no Counters element" };
+  }
+  const total = parseCount(attr(counters[1], "total"));
+  const executedAttr = parseCount(attr(counters[1], "executed"));
+  const passed = parseCount(attr(counters[1], "passed")) || 0;
+  const failed = ["failed", "error", "timeout", "aborted"].reduce(
+    (sum, name) => sum + (parseCount(attr(counters[1], name)) || 0),
+    0,
+  );
+  const notExecuted = parseCount(attr(counters[1], "notExecuted")) || 0;
+  if (total == null && executedAttr == null) {
+    return { status: "error", executed: null, skipped: null, failed: null, message: "TRX Counters are missing total and executed" };
+  }
+  const executed = executedAttr != null ? executedAttr : passed + failed;
+  const skipped = notExecuted;
+  if (total != null && executed > total) {
+    return {
+      status: "error",
+      executed: null,
+      skipped: null,
+      failed: null,
+      message: "TRX executed count is larger than total",
+    };
+  }
+  return {
+    status: "counted",
+    executed,
+    skipped,
+    failed,
+    message: "trx Counters",
+  };
+}
+
+module.exports = { parseTrxCounts };
 
 
 /***/ },

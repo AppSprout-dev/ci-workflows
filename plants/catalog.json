@@ -223,6 +223,25 @@
       },
       "targets": "result-reuse",
       "source": "v0.5.0 audit"
+    },
+    {
+      "id": "v050-escape-rate",
+      "what": "An escape rate above the allowed bound reaches the gate",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/v050.json",
+        "find": "\"escape_count\": 0",
+        "replace": "\"escape_count\": 3",
+        "expect_matches": 1
+      },
+      "expect": {
+        "gate": "red",
+        "signal": {
+          "rule": "escape-rate"
+        }
+      },
+      "targets": "test-select",
+      "source": "v0.5.0 audit"
     }
   ]
 }

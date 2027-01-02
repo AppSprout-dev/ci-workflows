@@ -504,17 +504,6 @@ jobs:
           key: fast-gate-select-${{ env.CACHE_SCOPE }}${{ runner.os }}-${{ github.sha }}
           restore-keys: |
             fast-gate-select-${{ env.CACHE_SCOPE }}${{ runner.os }}-
-      - name: Restore isolated selection map
-        if: inputs.test-select != 'off' && steps.runner_env.outputs.isolated == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          src="${CI_RUNNER_CACHE_ROOT}/test-select-map.json"
-          dest="${GITHUB_WORKSPACE}/${{ inputs.working-directory }}/.ci/test-select-map.json"
-          mkdir -p "$(dirname "${dest}")"
-          if [ -f "${src}" ]; then
-            cp "${src}" "${dest}"
-          fi
       - name: Select affected tests
         id: test_select
         if: inputs.test-select != 'off'
@@ -527,7 +516,10 @@ jobs:
           integration-branch: ${{ inputs.integration-branch }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           refresh-map: "false"
+          persist-map: ${{ steps.runner_env.outputs.isolated == 'true' }}
           select-mode: ${{ inputs.test-select }}
+          command: ${{ inputs.test-command }}
+          shell: ${{ inputs.shell }}
       - name: Shadow reuse prediction
         if: inputs.shadow-reuse == true
         uses: ./.ci-workflows/actions/shadow-reuse
@@ -647,9 +639,12 @@ jobs:
         uses: ./.ci-workflows/actions/test-select
         with:
           working-directory: ${{ inputs.working-directory }}
+          config: ${{ inputs.test-select-config }}
           phase: score
           select-mode: report
           junit-path: ${{ runner.temp }}/junit.xml
+        env:
+          CI_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
       - name: Score report-mode reuse against the real result
         if: always() && inputs.result-reuse == 'report'
         uses: ./.ci-workflows/actions/result-reuse
@@ -669,17 +664,8 @@ jobs:
           ref: ${{ github.ref }}
           integration-branch: ${{ inputs.integration-branch }}
           refresh-map: "true"
+          persist-map: ${{ steps.runner_env.outputs.isolated == 'true' }}
           select-mode: ${{ inputs.test-select }}
-      - name: Persist isolated selection map
-        if: success() && inputs.test-select != 'off' && steps.runner_env.outputs.isolated == 'true' && github.event_name != 'pull_request'
-        shell: bash
-        run: |
-          set -euo pipefail
-          src="${GITHUB_WORKSPACE}/${{ inputs.working-directory }}/.ci/test-select-map.json"
-          dest="${CI_RUNNER_CACHE_ROOT}/test-select-map.json"
-          if [ -f "${src}" ]; then
-            cp "${src}" "${dest}"
-          fi
       - name: Upload JUnit XML
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

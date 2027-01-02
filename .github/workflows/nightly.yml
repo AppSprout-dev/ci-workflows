@@ -52,6 +52,11 @@ on:
         required: false
         type: string
         default: .ci/test-select.json
+      integration-branch:
+        description: Branch whose nightly runs may store the selection map on the runner. Empty uses the repository default branch.
+        required: false
+        type: string
+        default: ""
       max-workers:
         description: Cap cargo, pytest, and .NET workers. Empty leaves today's defaults unchanged.
         required: false
@@ -147,18 +152,10 @@ jobs:
           config: ${{ inputs.test-select-config }}
           working-directory: ${{ inputs.working-directory }}
           event-name: schedule
+          integration-branch: ${{ inputs.integration-branch }}
           refresh-map: "true"
+          persist-map: ${{ steps.runner_env.outputs.isolated == 'true' }}
           select-mode: ${{ inputs.test-select }}
-      - name: Persist isolated selection map
-        if: success() && inputs.test-select != 'off' && steps.runner_env.outputs.isolated == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          src="${GITHUB_WORKSPACE}/${{ inputs.working-directory }}/.ci/test-select-map.json"
-          dest="${CI_RUNNER_CACHE_ROOT}/test-select-map.json"
-          if [ -f "${src}" ]; then
-            cp "${src}" "${dest}"
-          fi
       - name: Release local cache slot
         if: always() && steps.runner_env.outputs.isolated == 'true' && inputs.shell != 'pwsh'
         shell: bash

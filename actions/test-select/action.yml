@@ -53,7 +53,25 @@ inputs:
     description: Full-suite JUnit path used when phase is score.
     required: false
     default: ""
+  command:
+    description: Test command the selection will be applied to. Commands that cannot take extra arguments run in full.
+    required: false
+    default: ""
+  shell:
+    description: Shell that runs the command. pwsh always runs the full suite.
+    required: false
+    default: ""
+  escape-ledger-dir:
+    description: Directory that accumulates scored runs. Defaults to a folder in the runner cache.
+    required: false
+    default: ""
+  persist-map:
+    description: Keep this repository's map in the runner cache. Only runs on the integration branch write it.
+    required: false
+    default: "false"
 outputs:
+  escape-upper-bound:
+    description: One-sided 95% upper bound on the escape rate across scored runs.
   mode:
     description: full or subset. In report mode this is the selection enforce would have used.
   reason:
