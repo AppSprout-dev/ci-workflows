@@ -303,6 +303,47 @@ function evaluateFastGate(needs, commands) {
 }
 
 /**
+ * A report that contains failures fails the gate in every mode, whatever the
+ * job's exit status and whatever the zero-work guard or allow file says.
+ *
+ * @param {{ ok: boolean, rows: GateRow[] }} result
+ * @param {Needs} needs
+ * @param {Record<string, unknown>} workCounts
+ */
+function rejectReportedFailures(result, needs, workCounts) {
+  const jobs = new Set([...Object.keys(needs), ...Object.keys(workCounts)]);
+  for (const job of jobs) {
+    const count = /** @type {{ failed?: unknown } | undefined} */ (workCounts[job]);
+    const values = [count ? count.failed : null, jobOutput(needs, job, "report_failures")];
+    let failed = 0;
+    let invalid = "";
+    for (const value of values) {
+      if (value == null || value === "") {
+        continue;
+      }
+      const text = String(value);
+      if (!/^[0-9]+$/.test(text)) {
+        invalid = text;
+        continue;
+      }
+      failed = Math.max(failed, Number(text));
+    }
+    if (!failed && !invalid) {
+      continue;
+    }
+    result.ok = false;
+    result.rows.push({
+      job,
+      result: jobResult(needs, job) || "(missing)",
+      verdict: "FAIL",
+      reason: invalid
+        ? `report-failures: unreadable failure count ${JSON.stringify(invalid)}`
+        : `report-failures: test report contains ${failed} failure(s)`,
+    });
+  }
+}
+
+/**
  * @param {Needs} needs
  * @param {unknown} options
  */
@@ -322,6 +363,7 @@ function evaluate(needs, options) {
   } else {
     result = evaluateFastGate(needs, normalized.commands);
   }
+  rejectReportedFailures(result, needs || {}, normalized.workCounts);
   if (normalized.zeroWorkGuard === "off") {
     return result;
   }
@@ -409,7 +451,7 @@ async function run() {
     requireAllNeeds: core.getInput("require-all-needs"),
     zeroWorkGuard,
     zeroWorkJobs: core.getInput("zero-work-jobs"),
-    workCounts: zeroWorkGuard === "off" ? {} : loadWorkCounts(workCountDir),
+    workCounts: loadWorkCounts(workCountDir),
     allowJobs: allow.jobs,
   });
   const text = render(result);
@@ -597,7 +639,8 @@ const { errorMessage } = __nccwpck_require__(357);
  *   failed: number | null,
  *   files_checked: number | null,
  *   status: "counted" | "no-report" | "error",
- *   message?: string
+ *   message?: string,
+ *   leg?: string
  * }} WorkCount
  */
 
@@ -647,6 +690,7 @@ function makeCount(job, fields) {
     files_checked: fields.files_checked == null ? null : fields.files_checked,
     status: fields.status || "no-report",
     message: fields.message,
+    ...(fields.leg ? { leg: fields.leg } : {}),
   };
 }
 
@@ -674,8 +718,17 @@ function parseCallerFile(raw, job) {
     });
   }
   const doc = /** @type {Record<string, unknown>} */ (parsed);
+  const declaredFailed = asCount(doc.failed);
+  if (doc.failed != null && declaredFailed == null) {
+    return makeCount(job, {
+      source: "caller-file",
+      status: "error",
+      message: "caller file failed must be a non-negative integer",
+    });
+  }
   if (doc.status === "error" || doc.status === "no-report") {
     return makeCount(job, {
+      failed: declaredFailed,
       kind: doc.kind === "files" ? "files" : "tests",
       source: "caller-file",
       status: /** @type {"error" | "no-report"} */ (doc.status),
@@ -698,7 +751,7 @@ function parseCallerFile(raw, job) {
       executed: files,
       files_checked: files,
       skipped: 0,
-      failed: 0,
+      failed: declaredFailed || 0,
       status: "counted",
       message: "caller file",
     });
@@ -715,7 +768,7 @@ function parseCallerFile(raw, job) {
     source: "caller-file",
     executed,
     skipped: asCount(doc.skipped) || 0,
-    failed: asCount(doc.failed) || 0,
+    failed: declaredFailed || 0,
     status: "counted",
     message: "caller file",
   });
@@ -750,6 +803,29 @@ function isZeroWork(count) {
  * @returns {WorkCount}
  */
 function readWorkCount(input) {
+  const count = readPreferredCount(input);
+  // A failure in any report counts, even when another report supplied the totals.
+  let failed = count.failed || 0;
+  const trxText = readIfPresent(input.trxPath || "");
+  if (trxText != null) {
+    failed = Math.max(failed, parseTrxCounts(trxText).failed || 0);
+  }
+  const runnerText = readIfPresent(input.runnerOutputPath || "");
+  if (runnerText != null && count.source !== "runner-output") {
+    failed = Math.max(failed, parseRunnerOutput(runnerText, input.runnerKind).failed || 0);
+  }
+  const callerText = readIfPresent(input.callerPath || "");
+  if (callerText != null) {
+    failed = Math.max(failed, parseCallerFile(callerText, count.job).failed || 0);
+  }
+  return failed > (count.failed || 0) ? { ...count, failed } : count;
+}
+
+/**
+ * @param {Parameters<typeof readWorkCount>[0]} input
+ * @returns {WorkCount}
+ */
+function readPreferredCount(input) {
   const job = String(input.job || "").trim() || "job";
   const kind = input.kind === "files" ? "files" : "tests";
 
@@ -782,8 +858,12 @@ function readWorkCount(input) {
   }
 
   const runnerText = readIfPresent(input.runnerOutputPath || "");
+  const callerText = readIfPresent(input.callerPath || "");
   if (runnerText != null) {
     const parsed = parseRunnerOutput(runnerText, input.runnerKind);
+    if (parsed.status === "no-report" && callerText != null) {
+      return parseCallerFile(callerText, job);
+    }
     return makeCount(job, {
       kind,
       source: "runner-output",
@@ -795,7 +875,6 @@ function readWorkCount(input) {
     });
   }
 
-  const callerText = readIfPresent(input.callerPath || "");
   if (callerText != null) {
     return parseCallerFile(callerText, job);
   }
@@ -840,6 +919,14 @@ function parseWorkCountFile(raw, job) {
       message: "work-count status is missing or unknown",
     });
   }
+  if (doc.failed != null && asCount(doc.failed) == null) {
+    return makeCount(String(doc.job || job || "job"), {
+      source: "none",
+      status: "error",
+      message: "work-count failed must be a non-negative integer",
+      leg: typeof doc.leg === "string" ? doc.leg : undefined,
+    });
+  }
   const source = doc.source;
   const allowedSources = ["junit", "trx", "runner-output", "caller-file", "none"];
   return makeCount(String(doc.job || job || "job"), {
@@ -853,6 +940,39 @@ function parseWorkCountFile(raw, job) {
     files_checked: asCount(doc.files_checked),
     status,
     message: typeof doc.message === "string" ? doc.message : undefined,
+    leg: typeof doc.leg === "string" ? doc.leg : undefined,
+  });
+}
+
+/**
+ * Combine several reports for one job. Any unreadable or empty leg keeps the
+ * combined result failing, and failures always add up.
+ *
+ * @param {string} job
+ * @param {WorkCount} a
+ * @param {WorkCount} b
+ * @returns {WorkCount}
+ */
+function mergeCounts(job, a, b) {
+  const failed = (a.failed || 0) + (b.failed || 0);
+  for (const leg of [a, b]) {
+    const amount = leg.kind === "files" ? leg.files_checked : leg.executed;
+    if (leg.status !== "counted" || amount == null || amount === 0) {
+      return { ...leg, job, failed };
+    }
+  }
+  if (a.kind !== b.kind) {
+    return makeCount(job, { failed, status: "error", message: "matrix legs mix tests and files counts" });
+  }
+  return makeCount(job, {
+    kind: a.kind,
+    source: a.source,
+    executed: (a.executed || 0) + (b.executed || 0),
+    skipped: (a.skipped || 0) + (b.skipped || 0),
+    failed,
+    files_checked: a.kind === "files" ? (a.files_checked || 0) + (b.files_checked || 0) : null,
+    status: "counted",
+    message: "combined matrix legs",
   });
 }
 
@@ -880,8 +1000,11 @@ function loadWorkCounts(dir) {
       if (!match) {
         continue;
       }
-      const job = match[1];
-      out[job] = parseWorkCountFile(fs.readFileSync(full, "utf8"), job);
+      const raw = fs.readFileSync(full, "utf8");
+      const count = parseWorkCountFile(raw, match[1]);
+      // Matrix legs write work-count-<job>-<leg>.json and name their leg.
+      const job = count.leg && match[1] === `${count.job}-${count.leg}` ? count.job : match[1];
+      out[job] = out[job] ? mergeCounts(job, out[job], count) : count;
     }
   };
   walk(dir);
@@ -1018,6 +1141,46 @@ function topLevelSuites(xml) {
  * @returns {{ status: "counted" | "error", executed: number | null, skipped: number | null, failed: number | null, message: string }}
  */
 function parseJunitCounts(xml) {
+  const counts = parseJunitHeaderCounts(xml);
+  const observed = observedJunitFailures(stripBom(xml));
+  if (observed > (counts.failed || 0)) {
+    return { ...counts, failed: observed };
+  }
+  return counts;
+}
+
+/**
+ * Failures visible below the header, so a header that under-reports cannot
+ * hide a failed case. Output and comment bodies are ignored.
+ *
+ * @param {string} xml
+ * @returns {number}
+ */
+function observedJunitFailures(xml) {
+  const body = xml
+    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(system-out|system-err)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+  let cases = 0;
+  const caseRe = /<testcase\b[^>]*?\/>|<testcase\b[^>]*>([\s\S]*?)<\/testcase>/gi;
+  let match;
+  while ((match = caseRe.exec(body))) {
+    if (match[1] && /<(failure|error)\b/i.test(match[1])) {
+      cases += 1;
+    }
+  }
+  let suites = 0;
+  for (const suite of topLevelSuites(body)) {
+    suites += (parseCount(attr(suite.attrs, "failures")) || 0) + (parseCount(attr(suite.attrs, "errors")) || 0);
+  }
+  return Math.max(cases, suites);
+}
+
+/**
+ * @param {unknown} xml
+ * @returns {{ status: "counted" | "error", executed: number | null, skipped: number | null, failed: number | null, message: string }}
+ */
+function parseJunitHeaderCounts(xml) {
   const text = stripBom(xml);
   if (!String(text).trim()) {
     return { status: "error", executed: null, skipped: null, failed: null, message: "JUnit file is empty" };
@@ -1202,7 +1365,7 @@ const { stripBom } = __nccwpck_require__(664);
  * @returns {string}
  */
 function normalize(text) {
-  return stripBom(text).replace(/\r\n/g, "\n");
+  return stripBom(text).replace(/\r\n/g, "\n").replace(/\u001b\[[0-9;]*m/g, "");
 }
 
 /**
@@ -1256,33 +1419,50 @@ function parsePytestCounts(text) {
   if (!body.trim()) {
     return { status: "no-report", executed: null, skipped: null, failed: null, message: "pytest output is empty" };
   }
+  const part = "\\d+ (?:passed|failed|skipped|errors?|xfailed|xpassed|warnings?|deselected|rerun|subtests? passed)";
+  const tail = " in [0-9.]+s(?: \\([0-9:]+\\))?";
+  const summaryRe = new RegExp(
+    `^[ \\t]*(?:=+[ \\t]*(.+?)${tail}[ \\t]*=+|((?:${part})(?:, ${part})*)${tail})[ \\t]*$`,
+    "gm",
+  );
+  let executed = 0;
+  let failed = 0;
+  let skipped = 0;
+  let found = 0;
+  let counted = 0;
+  let match;
+  while ((match = summaryRe.exec(body))) {
+    found += 1;
+    const line = match[1] || match[2];
+    /**
+     * @param {string} label
+     */
+    const grab = (label) => {
+      const hit = line.match(new RegExp(`(?:^|,\\s*)(\\d+)\\s+${label}(?:,|$)`));
+      return hit ? Number(hit[1]) : 0;
+    };
+    const lineFailed = grab("failed") + grab("errors?");
+    const lineSkipped = grab("skipped");
+    const lineExecuted = grab("passed") + grab("xfailed") + grab("xpassed") + lineFailed;
+    if (lineExecuted + lineSkipped > 0 || /\\d+ (?:passed|failed|skipped|error)/.test(line)) {
+      counted += 1;
+    }
+    executed += lineExecuted;
+    failed += lineFailed;
+    skipped += lineSkipped;
+  }
+  if (counted) {
+    return { status: "counted", executed, skipped, failed, message: "pytest summary line" };
+  }
   if (/no tests ran/i.test(body) || /collected 0 items/i.test(body)) {
     return { status: "counted", executed: 0, skipped: 0, failed: 0, message: "pytest collected no tests" };
   }
-  const summary = body.match(/=+\s+(.+?)\s+in\s+[0-9.]+s\s+=+/);
-  if (!summary) {
-    return { status: "no-report", executed: null, skipped: null, failed: null, message: "pytest summary line is missing" };
-  }
-  const line = summary[1];
-  /**
-   * @param {string} label
-   */
-  const grab = (label) => {
-    const match = line.match(new RegExp(`(\\d+)\\s+${label}`));
-    return match ? Number(match[1]) : 0;
-  };
-  const passed = grab("passed");
-  const failed = grab("failed") + grab("error") + grab("errors");
-  const skipped = grab("skipped");
-  if (!/\d+\s+(passed|failed|skipped|error)/.test(line)) {
-    return { status: "no-report", executed: null, skipped: null, failed: null, message: "pytest summary has no counts" };
-  }
   return {
-    status: "counted",
-    executed: passed + failed,
-    skipped,
-    failed,
-    message: "pytest summary line",
+    status: "no-report",
+    executed: null,
+    skipped: null,
+    failed: null,
+    message: found ? "pytest summary has no counts" : "pytest summary line is missing",
   };
 }
 
@@ -1301,7 +1481,20 @@ function parseRunnerOutput(text, kind) {
   }
   if (label === "cargo" || !label) {
     const cargo = parseCargoCounts(text);
-    if (cargo.status !== "no-report" || label === "cargo") {
+    if (label === "cargo") {
+      return cargo;
+    }
+    if (cargo.status !== "no-report") {
+      const pytest = parsePytestCounts(text);
+      if (pytest.status === "counted" && pytest.executed) {
+        return {
+          status: "counted",
+          executed: (cargo.executed || 0) + pytest.executed,
+          skipped: (cargo.skipped || 0) + (pytest.skipped || 0),
+          failed: (cargo.failed || 0) + (pytest.failed || 0),
+          message: "cargo and pytest summaries",
+        };
+      }
       return cargo;
     }
   }
@@ -1362,7 +1555,10 @@ function parseTrxCounts(xml) {
   const total = parseCount(attr(counters[1], "total"));
   const executedAttr = parseCount(attr(counters[1], "executed"));
   const passed = parseCount(attr(counters[1], "passed")) || 0;
-  const failed = (parseCount(attr(counters[1], "failed")) || 0) + (parseCount(attr(counters[1], "error")) || 0);
+  const failed = ["failed", "error", "timeout", "aborted"].reduce(
+    (sum, name) => sum + (parseCount(attr(counters[1], name)) || 0),
+    0,
+  );
   const notExecuted = parseCount(attr(counters[1], "notExecuted")) || 0;
   if (total == null && executedAttr == null) {
     return { status: "error", executed: null, skipped: null, failed: null, message: "TRX Counters are missing total and executed" };

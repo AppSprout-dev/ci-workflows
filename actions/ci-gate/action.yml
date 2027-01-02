@@ -49,7 +49,7 @@ inputs:
     required: false
     default: "false"
   zero-work-guard:
-    description: off, report, or enforce. Default off keeps v0.2.0 results.
+    description: off, report, or enforce. Controls the zero-work check only; reports with failures always fail.
     required: false
     default: "off"
   zero-work-jobs:
@@ -60,7 +60,7 @@ inputs:
     required: false
     default: ""
   work-count-dir:
-    description: Directory of downloaded work-count-<job>.json artifacts.
+    description: Directory of downloaded work-count-<job>.json artifacts. Any report with failures fails the gate in every mode.
     required: false
     default: ""
   zero-work-allow-file:

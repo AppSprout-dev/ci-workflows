@@ -109,6 +109,44 @@
       "expect": { "gate": "red", "signal": { "rule": "paid-guard" } },
       "targets": "paid-guard",
       "source": "v0.3.0 design"
+    },
+    {
+      "id": "wrapped-pipeline-failure",
+      "what": "Fail the first stage of a pipeline inside the test wrapper",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/v050.json",
+        "find": "\"wrapped_command\": \"true | cat\"",
+        "replace": "\"wrapped_command\": \"false | cat\"",
+        "expect_matches": 1
+      },
+      "expect": {
+        "gate": "red",
+        "signal": {
+          "rule": "wrapper-exit-status"
+        }
+      },
+      "targets": "capture-test-output",
+      "source": "v0.5.0 audit"
+    },
+    {
+      "id": "masked-report-failure",
+      "what": "Report failed tests from a job that exited 0",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/v050.json",
+        "find": "\"reported_failures\": 0",
+        "replace": "\"reported_failures\": 3",
+        "expect_matches": 1
+      },
+      "expect": {
+        "gate": "red",
+        "signal": {
+          "rule": "report-failures"
+        }
+      },
+      "targets": "ci-gate report failures",
+      "source": "v0.5.0 audit"
     }
   ]
 }

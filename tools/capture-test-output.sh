@@ -8,15 +8,21 @@ if [ -z "${command_text}" ]; then
   exit 1
 fi
 
+# Same flags GitHub uses for `shell: bash`, so wrapping never hides a failure.
+strict_bash=(bash --noprofile --norc -eo pipefail -c)
+
 out="${CI_RUNNER_OUTPUT_PATH:-}"
 if [ -z "${out}" ]; then
-  bash -lc "${command_text}"
+  "${strict_bash[@]}" "${command_text}"
   exit $?
 fi
 
 mkdir -p "$(dirname "${out}")"
 set +e
-bash -lc "${command_text}" 2>&1 | tee "${out}"
-status="${PIPESTATUS[0]}"
+"${strict_bash[@]}" "${command_text}" 2>&1 | tee "${out}"
+statuses=("${PIPESTATUS[@]}")
 set -e
-exit "${status}"
+if [ "${statuses[0]}" -ne 0 ]; then
+  exit "${statuses[0]}"
+fi
+exit "${statuses[1]}"

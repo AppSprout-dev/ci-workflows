@@ -1,0 +1,4 @@
+{
+  "wrapped_command": "true | cat",
+  "reported_failures": 0
+}

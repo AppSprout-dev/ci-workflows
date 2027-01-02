@@ -296,6 +296,47 @@ function evaluateFastGate(needs, commands) {
 }
 
 /**
+ * A report that contains failures fails the gate in every mode, whatever the
+ * job's exit status and whatever the zero-work guard or allow file says.
+ *
+ * @param {{ ok: boolean, rows: GateRow[] }} result
+ * @param {Needs} needs
+ * @param {Record<string, unknown>} workCounts
+ */
+function rejectReportedFailures(result, needs, workCounts) {
+  const jobs = new Set([...Object.keys(needs), ...Object.keys(workCounts)]);
+  for (const job of jobs) {
+    const count = /** @type {{ failed?: unknown } | undefined} */ (workCounts[job]);
+    const values = [count ? count.failed : null, jobOutput(needs, job, "report_failures")];
+    let failed = 0;
+    let invalid = "";
+    for (const value of values) {
+      if (value == null || value === "") {
+        continue;
+      }
+      const text = String(value);
+      if (!/^[0-9]+$/.test(text)) {
+        invalid = text;
+        continue;
+      }
+      failed = Math.max(failed, Number(text));
+    }
+    if (!failed && !invalid) {
+      continue;
+    }
+    result.ok = false;
+    result.rows.push({
+      job,
+      result: jobResult(needs, job) || "(missing)",
+      verdict: "FAIL",
+      reason: invalid
+        ? `report-failures: unreadable failure count ${JSON.stringify(invalid)}`
+        : `report-failures: test report contains ${failed} failure(s)`,
+    });
+  }
+}
+
+/**
  * @param {Needs} needs
  * @param {unknown} options
  */
@@ -315,6 +356,7 @@ function evaluate(needs, options) {
   } else {
     result = evaluateFastGate(needs, normalized.commands);
   }
+  rejectReportedFailures(result, needs || {}, normalized.workCounts);
   if (normalized.zeroWorkGuard === "off") {
     return result;
   }
@@ -402,7 +444,7 @@ async function run() {
     requireAllNeeds: core.getInput("require-all-needs"),
     zeroWorkGuard,
     zeroWorkJobs: core.getInput("zero-work-jobs"),
-    workCounts: zeroWorkGuard === "off" ? {} : loadWorkCounts(workCountDir),
+    workCounts: loadWorkCounts(workCountDir),
     allowJobs: allow.jobs,
   });
   const text = render(result);

@@ -41,11 +41,17 @@ inputs:
     description: Path of work-count-<job>.json. Empty writes work-count-<job>.json in the working directory.
     required: false
     default: ""
+  leg:
+    description: Matrix leg id. Legs of one job are combined by ci-gate.
+    required: false
+    default: ""
 outputs:
   status:
     description: counted, no-report, or error.
   executed:
     description: Executed test count when status is counted.
+  failed:
+    description: Failed tests found in any report. ci-gate rejects a nonzero value.
   count-path:
     description: Path of the written count file.
 runs:

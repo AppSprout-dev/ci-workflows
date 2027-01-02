@@ -1,0 +1,66 @@
+"use strict";
+
+// Fast fixture checks that run before the full suite, so plants aimed at them
+// fail without rerunning every test.
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const { evaluate } = require("../actions/ci-gate/src/index");
+const { makeCount } = require("../lib/counts");
+
+const ROOT = path.resolve(__dirname, "..");
+
+const greenNeeds = {
+  changes: { result: "success", outputs: { run_heavy: "true", docs_only: "false" } },
+  docs: { result: "success" },
+  test: { result: "success" },
+};
+
+/** @type {{ rule: string, run: (doc: any) => string }[]} */
+const checks = [
+  {
+    rule: "wrapper-exit-status",
+    run: (doc) => {
+      const ran = spawnSync("bash", [path.join(ROOT, "tools/capture-test-output.sh")], {
+        cwd: ROOT,
+        encoding: "utf8",
+        env: { ...process.env, TEST_COMMAND: doc.wrapped_command, CI_RUNNER_OUTPUT_PATH: "" },
+      });
+      return ran.status === 0 ? "" : `wrapped command exited ${ran.status}`;
+    },
+  },
+  {
+    rule: "report-failures",
+    run: (doc) => {
+      const gate = evaluate(greenNeeds, {
+        test: "test",
+        workCounts: {
+          test: makeCount("test", { source: "junit", executed: 5, skipped: 0, failed: doc.reported_failures, status: "counted" }),
+        },
+      });
+      return gate.ok ? "" : "a successful job reported failed tests";
+    },
+  },
+];
+
+/**
+ * @returns {{ rule: string, message: string } | null}
+ */
+function runFixtureChecks() {
+  const doc = JSON.parse(fs.readFileSync(path.join(ROOT, "fixtures/repo-gate/v050.json"), "utf8"));
+  for (const check of checks) {
+    let problem;
+    try {
+      problem = check.run(doc);
+    } catch (err) {
+      problem = err instanceof Error ? err.message : String(err);
+    }
+    if (problem) {
+      return { rule: check.rule, message: `${check.rule}: ${problem}` };
+    }
+  }
+  return null;
+}
+
+module.exports = { runFixtureChecks };

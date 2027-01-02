@@ -455,6 +455,7 @@ jobs:
       reused_from_run: ${{ steps.reuse.outputs.reused-from-run }}
       test_select_mode: ${{ steps.test_select.outputs.mode }}
       test_select_reason: ${{ steps.test_select.outputs.reason }}
+      report_failures: ${{ steps.work_count.outputs.failed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -554,7 +555,7 @@ jobs:
         env:
           CI_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
       - name: Clear stale test reports
-        if: inputs.zero-work-guard != 'off' && (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report')
+        if: (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report')
         uses: ./.ci-workflows/actions/work-count
         with:
           job: test
@@ -612,7 +613,8 @@ jobs:
           TEST_COMMAND: ${{ inputs.test-command }}
         run: pwsh -NoProfile -File "${GITHUB_WORKSPACE}/.ci-workflows/tools/capture-test-output.ps1"
       - name: Count work
-        if: always() && inputs.zero-work-guard != 'off'
+        id: work_count
+        if: always()
         uses: ./.ci-workflows/actions/work-count
         with:
           job: test
@@ -621,7 +623,7 @@ jobs:
           caller-path: ${{ runner.temp }}/caller-work-count.json
           output-path: ${{ runner.temp }}/work-count-test.json
       - name: Record a passing result
-        if: success() && inputs.result-reuse != 'off' && (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report')
+        if: success() && inputs.result-reuse != 'off' && steps.work_count.outputs.failed == '0' && (steps.reuse.outputs.skip != 'true' || inputs.test-select == 'report')
         uses: ./.ci-workflows/actions/result-reuse
         with:
           mode: record
@@ -811,6 +813,8 @@ jobs:
     if: needs.changes.outputs.run_heavy == 'true' && inputs.test-command != '' && inputs.build-before-test == true
     runs-on: ${{ fromJSON(inputs.runs-on != '' && inputs.runs-on || (github.event.repository.private && '["self-hosted"]' || '["ubuntu-latest"]')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      report_failures: ${{ steps.work_count.outputs.failed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -859,7 +863,6 @@ jobs:
           ci-workflows-sha: ${{ job.workflow_sha }}
           extra-json: "{}"
       - name: Clear stale test reports
-        if: inputs.zero-work-guard != 'off'
         uses: ./.ci-workflows/actions/work-count
         with:
           job: test-after-build
@@ -905,7 +908,8 @@ jobs:
           TEST_COMMAND: ${{ inputs.test-command }}
         run: pwsh -NoProfile -File "${GITHUB_WORKSPACE}/.ci-workflows/tools/capture-test-output.ps1"
       - name: Count work
-        if: always() && inputs.zero-work-guard != 'off'
+        id: work_count
+        if: always()
         uses: ./.ci-workflows/actions/work-count
         with:
           job: test-after-build

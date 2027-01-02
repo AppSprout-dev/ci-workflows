@@ -146,18 +146,24 @@ insert_cargo_args() {
   join_shell_argv_raw "${out[@]}"
 }
 
+# Same flags GitHub uses for `shell: bash`, so wrapping never hides a failure.
+strict_bash=(bash --noprofile --norc -eo pipefail -c)
+
 run_captured() {
   local cmd="$1"
   if [ -z "${CI_RUNNER_OUTPUT_PATH:-}" ]; then
-    bash -lc "${cmd}"
+    "${strict_bash[@]}" "${cmd}"
     return $?
   fi
   mkdir -p "$(dirname "${CI_RUNNER_OUTPUT_PATH}")"
   set +e
-  bash -lc "${cmd}" 2>&1 | tee "${CI_RUNNER_OUTPUT_PATH}"
-  local status="${PIPESTATUS[0]}"
+  "${strict_bash[@]}" "${cmd}" 2>&1 | tee "${CI_RUNNER_OUTPUT_PATH}"
+  local statuses=("${PIPESTATUS[@]}")
   set -e
-  return "${status}"
+  if [ "${statuses[0]}" -ne 0 ]; then
+    return "${statuses[0]}"
+  fi
+  return "${statuses[1]}"
 }
 
 if [ "${TEST_SELECT_MODE:-full}" = "subset" ] && [ -n "${TEST_SELECT_ARGS:-}" ]; then

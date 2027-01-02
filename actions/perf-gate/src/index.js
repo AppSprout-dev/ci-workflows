@@ -54,7 +54,7 @@ function runCommand(command, shell) {
       encoding: "utf8",
     });
   } else {
-    result = spawnSync("bash", ["-lc", command], { encoding: "utf8" });
+    result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", command], { encoding: "utf8" });
   }
   const output = `${result.stdout || ""}${result.stderr || ""}`;
   if (result.status !== 0) {

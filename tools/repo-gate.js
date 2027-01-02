@@ -11,6 +11,7 @@ const { parseBoolean, parseTrueFalse } = require("../lib/validate");
 const { countWork } = require("../actions/work-count/src/index");
 const { writeJson } = require("../lib/io");
 const { parseJunit } = require("../lib/junit");
+const { runFixtureChecks } = require("./repo-gate-checks");
 
 const ROOT = path.resolve(__dirname, "..");
 
@@ -83,6 +84,10 @@ function runTests() {
 }
 
 function main() {
+  const early = runFixtureChecks();
+  if (early) {
+    fail(early.message, { job: "repo-gate", rule: early.rule });
+  }
   const tests = runTests();
   const countPath = path.join(ROOT, "work-count-test.json");
   const { count } = countWork({

@@ -82,7 +82,8 @@ function cleanStaleReports(input) {
  *   runnerOutputPath?: string,
  *   runnerKind?: string,
  *   callerPath?: string,
- *   outputPath?: string
+ *   outputPath?: string,
+ *   leg?: string
  * }} input
  */
 function countWork(input) {
@@ -101,7 +102,15 @@ function countWork(input) {
     runnerKind: textOf(input.runnerKind),
     callerPath: textOf(input.callerPath),
   });
-  const outputPath = textOf(input.outputPath) || path.join(process.cwd(), `work-count-${job}.json`);
+  const leg = textOf(input.leg);
+  if (leg) {
+    if (!/^[A-Za-z0-9_.-]+$/.test(leg)) {
+      throw new Error(`leg must contain only letters, digits, '.', '_' or '-'; got ${JSON.stringify(leg)}`);
+    }
+    count.leg = leg;
+  }
+  const outputPath =
+    textOf(input.outputPath) || path.join(process.cwd(), `work-count-${leg ? `${job}-${leg}` : job}.json`);
   writeJson(outputPath, count);
   return { count, outputPath };
 }
@@ -122,6 +131,7 @@ function inputsFromEnv(env) {
     runnerKind: core.getInput("runner-kind") || "",
     callerPath: core.getInput("caller-path") || source.CI_WORK_COUNT_PATH || "",
     outputPath: core.getInput("output-path") || "",
+    leg: core.getInput("leg"),
   };
 }
 
@@ -138,6 +148,7 @@ async function run() {
   const { count, outputPath } = countWork(input);
   core.setOutput("status", count.status);
   core.setOutput("executed", count.executed == null ? "" : String(count.executed));
+  core.setOutput("failed", count.failed == null ? "0" : String(count.failed));
   core.setOutput("count-path", outputPath);
   core.info(
     `work-count: job=${count.job} status=${count.status} source=${count.source} executed=${
