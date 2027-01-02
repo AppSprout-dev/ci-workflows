@@ -7,5 +7,6 @@
   "reuse_writer_event": "push",
   "escape_count": 0,
   "cargo_slot": "auto",
-  "dropped_check": false
+  "dropped_check": false,
+  "evidence_producer": "executor"
 }

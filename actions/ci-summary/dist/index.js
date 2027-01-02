@@ -74,7 +74,12 @@ function collectJunit(junitDir) {
  * @returns {JunitFailure[]}
  */
 function junitForJob(junit, name) {
-  return junit[name] || junit[`junit-${name}`] || [];
+  const found = junit[name] || junit[`junit-${name}`];
+  // fast-gate uploads test-after-build results as junit-test.
+  if (!found && name === "test-after-build") {
+    return junit.test || [];
+  }
+  return found || [];
 }
 
 /**
@@ -199,6 +204,18 @@ function buildSummary({ needs, junitDir, logDir, env, apiJobs, staticCheck, work
       jobRow.reused_from_run = String(outputs.reused_from_run);
     }
     jobs.push(jobRow);
+    if (result === "cancelled") {
+      failedJobs.push({
+        job: name,
+        step: null,
+        test_id: null,
+        message: `job ${name} was cancelled or timed out`,
+        expected: "success or intentional skip",
+        actual: result,
+        log_excerpt: excerptFromLogs(logDir, name),
+      });
+      continue;
+    }
     if (result !== "failure") {
       continue;
     }
@@ -364,12 +381,8 @@ function validateSummary(summary) {
     return false;
   }
   const doc = /** @type {{ schema_version?: string, jobs?: unknown, failed_jobs?: unknown }} */ (summary);
-  if (
-    doc.schema_version !== "1.0.0" &&
-    doc.schema_version !== "1.1.0" &&
-    doc.schema_version !== "1.2.0" &&
-    doc.schema_version !== "1.3.0"
-  ) {
+  // Minor versions only add fields.
+  if (typeof doc.schema_version !== "string" || !/^1\.\d+\.\d+$/.test(doc.schema_version)) {
     return false;
   }
   return Array.isArray(doc.jobs) && Array.isArray(doc.failed_jobs);
@@ -1482,7 +1495,7 @@ module.exports = { parseJunit, parseJunitCounts, parseJunitFailedCases, suiteNam
 
 
 const SECRET_RE =
-  /(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|Bearer\s+[A-Za-z0-9._\-]+|x-access-token:[^@\s]+)/gi;
+  /(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|Bearer\s+[A-Za-z0-9._\-]+|x-access-token:[^@\s]+)/gi;
 
 const MAX_LINE_LEN = 240;
 const MAX_EXCERPT_LINES = 8;

@@ -1,6 +1,7 @@
 "use strict";
 
-// Replays every original fast-gate self-test, with its original inputs,
+// Replays every original fast-gate self-test, with its original inputs and
+// the evidence verifier enforced alongside the gate,
 // through the current fast-gate.yml and runs the original assertions on it.
 
 const assert = require("node:assert/strict");
@@ -35,7 +36,7 @@ async function main() {
     h.addJob({ name: "existing-baseline-self-test", conclusion: "success" });
     assert.deepEqual(Object.keys(scenarios).sort(), Object.keys(ASSERTIONS).sort());
     for (const [caller, inputs] of Object.entries(scenarios)) {
-      const run = await replay(h, caller, WORKFLOW, inputs);
+      const run = await replay(h, caller, WORKFLOW, { ...inputs, evidence: "enforce" });
       check(h, caller, run);
       for (const [script, ...args] of ASSERTIONS[caller]) {
         const r = await exec(process.execPath, [path.join(__dirname, script), ...args], {
@@ -59,7 +60,7 @@ async function main() {
     assert.equal(red.results["ci-gate"].result, "failure");
     console.log("replayed enforce: ci-gate failed as expected");
 
-    const base = { ...scenarios["fast-gate-self-test"], "zero-work-guard": "enforce" };
+    const base = { ...scenarios["fast-gate-self-test"], "zero-work-guard": "enforce", evidence: "enforce" };
     for (const mode of ["report", "enforce"]) {
       const inputs = { ...base, "test-select": mode, "result-reuse": mode };
       check(h, `select-${mode}`, await replay(h, `select-${mode}`, WORKFLOW, inputs));
@@ -86,6 +87,10 @@ async function main() {
       assert.equal(run.results.build.result, "success", `${caller} build on a docs-only change`);
       console.log(`replayed live ${caller} on a docs-only change`);
     }
+    const skipped = await replay(docs, "docs-only", WORKFLOW, { ...scenarios["fast-gate-self-test"], "test-select": "report", "result-reuse": "report", evidence: "enforce" });
+    check(docs, "docs-only", skipped);
+    assert.equal(skipped.results.test.result, "skipped");
+    console.log("replayed docs-only change with selection and reuse");
   } finally {
     await docs.close();
   }

@@ -1,0 +1,50 @@
+name: ci-evidence
+description: Plan, run, and verify per-shard evidence against the obligations in a policy file.
+author: AppSprout-dev
+inputs:
+  mode:
+    description: plan, run, verify, or why.
+    required: false
+    default: "run"
+  working-directory:
+    description: Directory inside the repository.
+    required: false
+    default: "."
+  policy:
+    description: Policy file, relative to the repository root.
+    required: false
+    default: ".ci/policy.json"
+  base-sha:
+    description: Commit whose policy also applies. Pull requests and merge groups always use the event base.
+    required: false
+    default: ""
+  proposal:
+    description: Optional proposal file that reorders or adds work.
+    required: false
+    default: ""
+  store:
+    description: Evidence directory outside the repository. Empty uses a directory under RUNNER_TEMP.
+    required: false
+    default: ""
+  only:
+    description: Run one obligation or one obligation/shard.
+    required: false
+    default: ""
+  slice:
+    description: Run slice I/N of the plan.
+    required: false
+    default: ""
+  output-path:
+    description: Write the JSON result here.
+    required: false
+    default: ""
+outputs:
+  verdict:
+    description: pass or fail.
+  plan-digest:
+    description: Digest of the planned tasks.
+  store:
+    description: Evidence directory.
+runs:
+  using: node24
+  main: dist/index.js

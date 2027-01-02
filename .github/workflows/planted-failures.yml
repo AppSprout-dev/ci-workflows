@@ -80,7 +80,7 @@ jobs:
         if: always()
         uses: ./.ci-workflows/actions/ci-summary
         with:
-          needs-json: ${{ toJSON(needs) }}
+          needs-json: '{"planted-failures":{"result":"${{ job.status }}"}}'
           output-path: ci-summary.json
       - name: Upload ci-summary.json
         if: always()

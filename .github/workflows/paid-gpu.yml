@@ -86,7 +86,7 @@ jobs:
         env:
           CONFIRM_PAID_RUN: ${{ inputs.confirm_paid_run }}
         run: |
-          if ($env:CONFIRM_PAID_RUN -ne 'APPROVED') {
+          if ($env:CONFIRM_PAID_RUN -cne 'APPROVED') {
             Write-Error "paid-gpu: DENIED (confirm_paid_run=$env:CONFIRM_PAID_RUN). Type APPROVED to authorize a paid or GPU run."
             exit 1
           }

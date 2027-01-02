@@ -67,6 +67,10 @@ inputs:
     description: Committed opt-out file. Default .ci/zero-work-allow.json.
     required: false
     default: ".ci/zero-work-allow.json"
+  evidence:
+    description: off, report, or enforce. Evaluates the evidence verifier beside the gate. Enforce also requires the verifier to pass.
+    required: false
+    default: ""
 runs:
   using: node24
   main: dist/index.js

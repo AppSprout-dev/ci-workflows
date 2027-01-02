@@ -82,6 +82,9 @@ async function run() {
   if (core.getRawInput("result-reuse") || flag("check-result-reuse")) {
     checked.push(`result-reuse=${parseCanonical(core.getRawInput("result-reuse"), "result-reuse", parseResultReuse)}`);
   }
+  if (core.getRawInput("evidence")) {
+    checked.push(`evidence=${parseCanonical(core.getRawInput("evidence"), "evidence", parseZeroWorkGuard)}`);
+  }
   if (core.getInput("max-workers") || flag("check-max-workers")) {
     checked.push(`max-workers=${parseMaxWorkers(core.getInput("max-workers")) || "(unchanged)"}`);
   }

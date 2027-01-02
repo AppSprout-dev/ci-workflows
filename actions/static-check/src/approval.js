@@ -2,6 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { spawnSync } = require("node:child_process");
 
 /**
  * @param {string} text
@@ -50,21 +51,30 @@ function matchOwnerPattern(filePath, pattern) {
 }
 
 /**
+ * Approvers in GitHub's lookup order. With a base commit, the file is read
+ * from that commit so a pull request cannot nominate its own approver.
  * @param {string} workdir
  * @param {string} overrideRel
+ * @param {string} [baseSha]
  * @returns {string[]}
  */
-function codeOwnersFor(workdir, overrideRel) {
-  const candidates = [
-    path.join(workdir, "CODEOWNERS"),
-    path.join(workdir, ".github", "CODEOWNERS"),
-    path.join(workdir, "docs", "CODEOWNERS"),
-  ];
-  for (const file of candidates) {
-    if (!fs.existsSync(file)) {
-      continue;
+function codeOwnersFor(workdir, overrideRel, baseSha) {
+  for (const rel of [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"]) {
+    let text;
+    if (baseSha) {
+      const shown = spawnSync("git", ["show", `${baseSha}:${rel}`], { cwd: workdir, encoding: "utf8" });
+      if (shown.status !== 0) {
+        continue;
+      }
+      text = shown.stdout;
+    } else {
+      const file = path.join(workdir, rel);
+      if (!fs.existsSync(file)) {
+        continue;
+      }
+      text = fs.readFileSync(file, "utf8");
     }
-    const rows = parseCodeowners(fs.readFileSync(file, "utf8"));
+    const rows = parseCodeowners(text);
     /** @type {string[]} */
     let owners = [];
     for (const row of rows) {
@@ -78,7 +88,7 @@ function codeOwnersFor(workdir, overrideRel) {
 }
 
 /**
- * @param {{ token?: string, repo?: string, pullNumber?: string, headSha?: string, owner?: string, overrideRel: string, workdir: string, apiUrl?: string, fetchImpl?: typeof fetch }} input
+ * @param {{ token?: string, repo?: string, pullNumber?: string, headSha?: string, owner?: string, overrideRel: string, workdir: string, baseSha?: string, apiUrl?: string, fetchImpl?: typeof fetch }} input
  * @returns {Promise<{ approved: boolean, reason: string }>}
  */
 async function verifyApproval(input) {
@@ -106,7 +116,7 @@ async function verifyApproval(input) {
   if (!Array.isArray(reviews)) {
     return { approved: false, reason: "approval API did not return a review list" };
   }
-  const allowed = new Set(codeOwnersFor(input.workdir, input.overrideRel));
+  const allowed = new Set(codeOwnersFor(input.workdir, input.overrideRel, input.baseSha));
   if (input.owner) {
     allowed.add(String(input.owner).toLowerCase());
   }

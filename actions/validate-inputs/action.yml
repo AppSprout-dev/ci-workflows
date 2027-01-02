@@ -118,6 +118,10 @@ inputs:
     description: When true, validate max-workers, including the empty default.
     required: false
     default: "false"
+  evidence:
+    description: off, enforce, or report. Empty is off.
+    required: false
+    default: ""
 runs:
   using: node24
   main: dist/index.js

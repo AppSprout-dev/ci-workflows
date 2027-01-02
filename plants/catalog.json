@@ -280,6 +280,25 @@
       },
       "targets": "coverage manifest",
       "source": "v0.5.0 audit"
+    },
+    {
+      "id": "v050-agent-evidence",
+      "what": "Offer agent-produced evidence to the verifier",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/v050.json",
+        "find": "\"evidence_producer\": \"executor\"",
+        "replace": "\"evidence_producer\": \"agent\"",
+        "expect_matches": 1
+      },
+      "expect": {
+        "gate": "red",
+        "signal": {
+          "rule": "evidence-verifier"
+        }
+      },
+      "targets": "evidence verifier",
+      "source": "v0.5.0 audit"
     }
   ]
 }

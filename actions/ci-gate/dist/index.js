@@ -9,7 +9,8 @@
 
 const core = __nccwpck_require__(536);
 const { errorMessage } = __nccwpck_require__(357);
-const { parseBoolean, parseZeroWorkGuard } = __nccwpck_require__(844);
+const { parseBoolean, parseCanonical, parseZeroWorkGuard } = __nccwpck_require__(844);
+const { shadowProof } = __nccwpck_require__(772);
 const { loadWorkCounts } = __nccwpck_require__(818);
 const {
   evaluateZeroWork,
@@ -470,6 +471,36 @@ async function run() {
     workCounts: loadWorkCounts(workCountDir),
     allowJobs: allow.jobs,
   });
+  const evidenceMode = parseCanonical(core.getRawInput("evidence"), "evidence", parseZeroWorkGuard, { allowEmpty: true });
+  if (evidenceMode !== "off") {
+    let agrees = false;
+    try {
+      const buildBeforeTest = parseBoolean(core.getInput("build-before-test") || "false", "build-before-test", { defaultValue: false });
+      const testJob = buildBeforeTest ? "test-after-build" : "test";
+      const guarded = result.zeroWork && result.zeroWork.records[testJob];
+      const proof = shadowProof({
+        needs,
+        commands: { lint: core.getInput("lint-command"), test: core.getInput("test-command"), build: core.getInput("build-command"), buildBeforeTest },
+        requireWork: zeroWorkGuard === "enforce" && !(guarded && guarded.verdict === "opted-out"),
+        workCounts: loadWorkCounts(workCountDir),
+        commit: process.env.GITHUB_SHA || "",
+        run: `${process.env.GITHUB_REPOSITORY || ""}/${process.env.GITHUB_RUN_ID || "local"}`,
+        attempt: Number(process.env.GITHUB_RUN_ATTEMPT) || 1,
+        now: Date.now(),
+      });
+      agrees = (proof.verdict === "pass") === result.ok;
+      core.info(`evidence: ${proof.verdict} (${agrees ? "agrees with" : "DISAGREES with"} ci-gate)`);
+      core.info(JSON.stringify(proof));
+      if (evidenceMode === "enforce" && proof.verdict !== "pass") {
+        result.ok = false;
+      }
+    } catch (err) {
+      core.info(`evidence: could not evaluate: ${errorMessage(err)}`);
+    }
+    if (evidenceMode === "enforce" && !agrees) {
+      result.ok = false;
+    }
+  }
   const text = render(result);
   core.info(text);
   await core.summary.addHeading("ci-gate", 2).addRaw(`${text}\n`).write();
@@ -1085,6 +1116,539 @@ module.exports = { errorMessage, InputError, isInputError };
 
 /***/ },
 
+/***/ 772
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+// Expresses a fast-gate run as obligations and evidence, so the verifier can
+// be compared with the existing gate.
+
+const ev = __nccwpck_require__(743);
+
+/**
+ * @param {{
+ *   needs: Record<string, { result?: string, outputs?: Record<string, unknown> }>,
+ *   commands: { lint?: string, test?: string, build?: string, buildBeforeTest?: boolean },
+ *   requireWork: boolean,
+ *   workCounts: Record<string, { executed: number | null, failed: number | null, skipped: number | null }>,
+ *   commit: string,
+ *   run: string,
+ *   attempt: number,
+ *   now: number
+ * }} input
+ */
+function shadowProof(input) {
+  const { needs, commands } = input;
+  const changes = (needs.changes && needs.changes.outputs) || {};
+  const docsOnly = changes.run_heavy === "false" && changes.docs_only === "true";
+  const testJob = commands.buildBeforeTest ? "test-after-build" : "test";
+  const check = (/** @type {string} */ id, /** @type {string} */ command, /** @type {object} */ more = {}) => ({ id, kind: "check", runner: { adapter: "command", argv: [command] }, ...more });
+  /** @type {object[]} */
+  const obligations = [check("changes", "changes"), check("docs", "docs")];
+  if (!docsOnly) {
+    if (commands.lint) obligations.push(check("lint", commands.lint));
+    if (commands.build) obligations.push(check("build", commands.build));
+    if (commands.test) {
+      obligations.push(check(testJob, commands.test, {
+        kind: input.requireWork ? "test" : "check",
+        needs: commands.buildBeforeTest && commands.build ? ["build"] : [],
+      }));
+    }
+  }
+  const plan = ev.buildPlan({ policy: ev.effectivePolicy(null, { policy: "ci/policy@1", obligations }), blobs: { commit: input.commit }, engine: "fast-gate" });
+  const records = [];
+  for (const task of plan.tasks) {
+    const job = needs[task.obligation];
+    if (!job || !job.result || job.result === "skipped") continue;
+    const count = input.workCounts[task.obligation];
+    const reported = Number((job.outputs || {}).report_failures || 0);
+    const pass = job.result === "success";
+    records.push({
+      evidence: "ci/evidence@1",
+      task_key: task.task_key,
+      obligation: task.obligation,
+      shard: task.shard,
+      inputs_digest: task.inputs_digest,
+      env_digest: task.env_digest,
+      engine_digest: task.engine_digest,
+      outcome: pass ? "pass" : "fail",
+      exit_code: pass ? 0 : 1,
+      counts: { executed: (count && count.executed) || 0, failed: Math.max((count && count.failed) || 0, reported), skipped: (count && count.skipped) || 0 },
+      producer: { kind: "executor", run: input.run, attempt: input.attempt },
+      created_at: new Date(input.now).toISOString(),
+      signature: null,
+    });
+  }
+  return ev.verify(plan, records, { run: input.run, now: input.now });
+}
+
+module.exports = { shadowProof };
+
+
+/***/ },
+
+/***/ 743
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+// Policy, plan, and verifier for evidence-based CI. Everything here is pure:
+// no file system, network, clock, or process access.
+
+const crypto = __nccwpck_require__(598);
+const { InputError } = __nccwpck_require__(357);
+const { strictGlob } = __nccwpck_require__(955);
+
+const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const ADAPTERS = ["command", "pytest", "cargo"];
+const OUTCOMES = ["pass", "fail", "timeout", "error"];
+
+/**
+ * @typedef {{ adapter: string, argv?: string[], shell?: string, command?: string, root?: string }} Runner
+ * @typedef {{ id: string, kind: string, runner: Runner, exclude: string[], shards: string[], shard_glob: string, min_executed: number, timeout_minutes: number, needs: string[], env: string[] }} Obligation
+ * @typedef {{ id: string, obligation: string, shard: string, kind: string, argv: string[], shell: string, command: string, min_executed: number, timeout_minutes: number, needs: string[], inputs_digest: string, env_digest: string, engine_digest: string, task_key: string, proposed: boolean }} Task
+ * @typedef {{ plan: string, tree: string, policy_digest: string, plan_digest: string, tasks: Task[] }} Plan
+ */
+
+/** @param {unknown} value @returns {string} */
+function canonical(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonical).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    const obj = /** @type {Record<string, unknown>} */ (value);
+    return `{${Object.keys(obj)
+      .filter((k) => obj[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonical(obj[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value === undefined ? null : value);
+}
+
+/** @param {string | Buffer} data */
+function sha256(data) {
+  return `sha256:${crypto.createHash("sha256").update(data).digest("hex")}`;
+}
+
+/** @param {unknown} value */
+const digestOf = (value) => sha256(canonical(value));
+
+/** @param {string} message @returns {never} */
+function bad(message) {
+  throw new InputError(message);
+}
+
+/** @param {unknown} v @returns {v is Record<string, any>} */
+const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * @param {unknown} v
+ * @param {string} where
+ * @param {string[]} allowed
+ */
+function only(v, where, allowed) {
+  if (!isObject(v)) {
+    bad(`${where} must be an object`);
+  }
+  for (const key of Object.keys(v)) {
+    if (!allowed.includes(key)) {
+      bad(`${where}: unknown field ${JSON.stringify(key)}`);
+    }
+  }
+  return v;
+}
+
+/** @param {unknown} v @param {string} where @returns {string[]} */
+function strings(v, where) {
+  if (v === undefined) {
+    return [];
+  }
+  if (!Array.isArray(v) || v.some((s) => typeof s !== "string" || !s)) {
+    bad(`${where} must be an array of non-empty strings`);
+  }
+  return v;
+}
+
+/** @param {unknown} v @param {string} where @param {number} fallback @param {number} min */
+function integer(v, where, fallback, min) {
+  if (v === undefined) {
+    return fallback;
+  }
+  if (typeof v !== "number" || !Number.isInteger(v) || v < min) {
+    bad(`${where} must be an integer >= ${min}`);
+  }
+  return v;
+}
+
+/** @param {unknown} raw @param {string} where @returns {Runner} */
+function parseRunner(raw, where) {
+  const r = only(raw, where, ["adapter", "argv", "shell", "command", "root"]);
+  if (!ADAPTERS.includes(r.adapter)) {
+    bad(`${where}.adapter must be one of ${ADAPTERS.join(", ")}`);
+  }
+  const argv = strings(r.argv, `${where}.argv`);
+  if (r.adapter !== "command") {
+    if (r.shell !== undefined || r.command !== undefined) {
+      bad(`${where}: ${r.adapter} takes extra arguments in argv`);
+    }
+    if (r.root !== undefined && (typeof r.root !== "string" || !r.root)) {
+      bad(`${where}.root must be a path`);
+    }
+    return { adapter: r.adapter, argv, root: r.root || "" };
+  }
+  if (r.root !== undefined) {
+    bad(`${where}.root applies to pytest and cargo only`);
+  }
+  if (argv.length) {
+    if (r.shell !== undefined || r.command !== undefined) {
+      bad(`${where}: give argv or command, not both`);
+    }
+    return { adapter: "command", argv };
+  }
+  if (typeof r.command !== "string" || !r.command.trim()) {
+    bad(`${where} needs argv or command`);
+  }
+  const shell = r.shell === undefined ? "bash" : r.shell;
+  if (shell !== "bash" && shell !== "pwsh") {
+    bad(`${where}.shell must be bash or pwsh`);
+  }
+  return { adapter: "command", shell, command: r.command };
+}
+
+/** @param {unknown} raw @returns {Obligation} */
+function parseObligation(raw) {
+  const o = only(raw, "obligation", ["id", "kind", "runner", "inputs", "shards", "shard_by", "min_executed", "timeout_minutes", "needs", "env"]);
+  if (typeof o.id !== "string" || !ID.test(o.id)) {
+    bad(`obligation id ${JSON.stringify(o.id)} must match ${ID}`);
+  }
+  const where = `obligation ${o.id}`;
+  if (o.kind !== "test" && o.kind !== "check") {
+    bad(`${where}.kind must be test or check`);
+  }
+  const inputs = only(o.inputs === undefined ? {} : o.inputs, `${where}.inputs`, ["mode", "exclude"]);
+  if (inputs.mode !== undefined && inputs.mode !== "tree") {
+    bad(`${where}.inputs.mode must be tree`);
+  }
+  const exclude = strings(inputs.exclude, `${where}.inputs.exclude`);
+  exclude.forEach(strictGlob);
+  const shards = strings(o.shards, `${where}.shards`);
+  if (new Set(shards).size !== shards.length) {
+    bad(`${where}.shards has duplicates`);
+  }
+  let shardGlob = "";
+  if (o.shard_by !== undefined) {
+    const by = only(o.shard_by, `${where}.shard_by`, ["files"]);
+    if (typeof by.files !== "string" || !by.files || shards.length) {
+      bad(`${where}.shard_by needs a files glob and excludes shards`);
+    }
+    strictGlob(by.files);
+    shardGlob = by.files;
+  }
+  return {
+    id: o.id,
+    kind: o.kind,
+    runner: parseRunner(o.runner, `${where}.runner`),
+    exclude,
+    shards,
+    shard_glob: shardGlob,
+    min_executed: integer(o.min_executed, `${where}.min_executed`, o.kind === "test" ? 1 : 0, o.kind === "test" ? 1 : 0),
+    timeout_minutes: integer(o.timeout_minutes, `${where}.timeout_minutes`, 30, 1),
+    needs: strings(o.needs, `${where}.needs`),
+    env: strings(o.env, `${where}.env`),
+  };
+}
+
+/**
+ * Obligations in dependency order.
+ * @param {unknown} raw
+ * @returns {Obligation[]}
+ */
+function parsePolicy(raw) {
+  const p = only(raw, "policy", ["policy", "obligations"]);
+  if (p.policy !== "ci/policy@1") {
+    bad('policy must be "ci/policy@1"');
+  }
+  if (!Array.isArray(p.obligations) || !p.obligations.length) {
+    bad("policy needs at least one obligation");
+  }
+  return order(p.obligations.map(parseObligation));
+}
+
+/** @param {Obligation[]} list */
+function order(list) {
+  /** @type {Map<string, Obligation>} */
+  const byId = new Map();
+  for (const o of list) {
+    if (byId.has(o.id)) {
+      bad(`duplicate obligation ${o.id}`);
+    }
+    byId.set(o.id, o);
+  }
+  /** @type {Obligation[]} */
+  const out = [];
+  /** @type {Map<string, string>} */
+  const state = new Map();
+  const visit = (/** @type {string} */ id) => {
+    if (state.get(id) === "done") {
+      return;
+    }
+    if (state.get(id) === "open") {
+      bad(`obligation ${id} is part of a dependency cycle`);
+    }
+    const o = byId.get(id) || bad(`unknown obligation ${id} in needs`);
+    state.set(id, "open");
+    o.needs.forEach(visit);
+    state.set(id, "done");
+    out.push(o);
+  };
+  list.forEach((o) => visit(o.id));
+  return out;
+}
+
+/**
+ * A change is judged by the policy it started from. Obligations the change
+ * adds or edits apply as well, so editing the policy cannot loosen it.
+ * @param {unknown} base
+ * @param {unknown} head
+ */
+function effectivePolicy(base, head) {
+  const before = base == null ? [] : parsePolicy(base);
+  const after = head == null ? [] : parsePolicy(head);
+  if (!before.length && !after.length) {
+    bad("no policy found");
+  }
+  const merged = [...before];
+  /** @type {Map<string, string>} */
+  const renamed = new Map();
+  for (const o of after) {
+    const prior = before.find((b) => b.id === o.id);
+    if (prior && (canonical(prior) !== canonical(o) || o.needs.some((n) => renamed.has(n)))) {
+      renamed.set(o.id, `${o.id}@next`);
+    }
+  }
+  for (const o of after) {
+    if (renamed.has(o.id) || !before.some((b) => b.id === o.id)) {
+      merged.push({ ...o, id: renamed.get(o.id) || o.id, needs: o.needs.map((n) => renamed.get(n) || n) });
+    }
+  }
+  return { obligations: order(merged), digest: digestOf({ base: base ?? null, head: head ?? null }) };
+}
+
+/**
+ * Agents may reorder work and add work. Nothing else is accepted.
+ * @param {unknown} raw
+ * @returns {{ first: string[], extra: Obligation[] }}
+ */
+function parseProposal(raw) {
+  if (raw == null) {
+    return { first: /** @type {string[]} */ ([]), extra: /** @type {Obligation[]} */ ([]) };
+  }
+  const p = only(raw, "proposal (agents may only reorder or add work)", ["proposal", "first", "extra"]);
+  if (p.proposal !== "ci/proposal@1") {
+    bad('proposal must be "ci/proposal@1"');
+  }
+  if (p.extra !== undefined && !Array.isArray(p.extra)) {
+    bad("proposal.extra must be an array");
+  }
+  /** @type {Obligation[]} */
+  const extra = (p.extra || []).map((/** @type {unknown} */ e) => {
+    const o = parseObligation(e);
+    if (o.needs.length) {
+      bad("proposed work cannot declare needs");
+    }
+    return { ...o, id: `proposed:${o.id}` };
+  });
+  if (new Set(extra.map((/** @type {Obligation} */ o) => o.id)).size !== extra.length) {
+    bad("proposal.extra has duplicate ids");
+  }
+  return { first: strings(p.first, "proposal.first"), extra };
+}
+
+/** @param {Runner} runner @param {string} shard @param {boolean} sharded */
+function invocation(runner, shard, sharded) {
+  const extra = runner.argv || [];
+  if (runner.adapter === "pytest") {
+    const target = sharded ? shard : runner.root;
+    return { argv: ["python", "-m", "pytest", ...extra, ...(target ? ["--", target] : [])], shell: "", command: "" };
+  }
+  if (runner.adapter === "cargo") {
+    const manifest = runner.root ? ["--manifest-path", `${runner.root}/Cargo.toml`] : [];
+    return { argv: ["cargo", "test", ...manifest, ...(sharded ? ["-p", shard] : []), ...extra], shell: "", command: "" };
+  }
+  return { argv: extra.map((a) => a.split("{shard}").join(shard)), shell: runner.shell || "", command: runner.command || "" };
+}
+
+/**
+ * @param {{
+ *   policy: { obligations: Obligation[], digest: string },
+ *   blobs: Record<string, string>,
+ *   env?: Record<string, string | undefined>,
+ *   platform?: string,
+ *   engine: string,
+ *   proposal?: unknown
+ * }} input
+ * @returns {Plan}
+ */
+function buildPlan({ policy, blobs, env = {}, platform = "", engine, proposal }) {
+  const files = Object.keys(blobs).sort();
+  const tree = digestOf(blobs);
+  const { first, extra } = parseProposal(proposal);
+  /** @type {Task[]} */
+  const tasks = [];
+  /** @type {Map<string, Task[]>} */
+  const byObligation = new Map();
+  for (const o of [...policy.obligations, ...extra]) {
+    const excluded = o.exclude.map(strictGlob);
+    /** @type {Record<string, string>} */
+    const covered = {};
+    for (const f of files) {
+      if (f.startsWith(".github/") || f.startsWith(".ci/") || !excluded.some((re) => re.test(f))) {
+        covered[f] = blobs[f];
+      }
+    }
+    const glob = o.shard_glob ? strictGlob(o.shard_glob) : null;
+    const shards = glob ? files.filter((f) => glob.test(f) && blobs[f] !== "deleted") : o.shards;
+    if (glob && !shards.length) {
+      bad(`obligation ${o.id}: shard_by ${o.shard_glob} matches no files`);
+    }
+    const deps = o.needs.flatMap((n) => byObligation.get(n) || []);
+    const inputs = digestOf({ covered, deps: deps.map((d) => d.task_key) });
+    const envDigest = digestOf({ platform, env: Object.fromEntries(o.env.map((n) => [n, env[n] ?? null])) });
+    const made = (shards.length ? shards : ["all"]).map((shard) => {
+      const run = invocation(o.runner, shard, shards.length > 0);
+      const shardDigest = Object.hasOwn(blobs, shard) && !Object.hasOwn(covered, shard) ? digestOf([inputs, blobs[shard]]) : inputs;
+      return {
+        id: `${o.id}/${shard}`,
+        obligation: o.id,
+        shard,
+        kind: o.kind,
+        ...run,
+        min_executed: o.min_executed,
+        timeout_minutes: o.timeout_minutes,
+        needs: deps.map((d) => d.id),
+        inputs_digest: shardDigest,
+        env_digest: envDigest,
+        engine_digest: engine,
+        task_key: digestOf({ o, shard, run, inputs: shardDigest, env: envDigest, engine }),
+        proposed: extra.includes(o),
+      };
+    });
+    byObligation.set(o.id, made);
+    tasks.push(...made);
+  }
+  for (const id of first) {
+    if (!byObligation.has(id) && !tasks.some((t) => t.id === id)) {
+      bad(`proposal.first names unknown work ${id}`);
+    }
+  }
+  const rank = (/** @type {Task} */ t) => {
+    const i = first.findIndex((id) => id === t.id || id === t.obligation);
+    return i < 0 ? first.length : i;
+  };
+  // Stable topological order that honors preferences.
+  /** @type {Task[]} */
+  const sorted = [];
+  const done = new Set();
+  const pending = tasks.map((t, i) => ({ t, i })).sort((a, b) => rank(a.t) - rank(b.t) || a.i - b.i).map((x) => x.t);
+  while (pending.length) {
+    const i = pending.findIndex((t) => t.needs.every((n) => done.has(n)));
+    const [t] = pending.splice(i, 1);
+    sorted.push(t);
+    done.add(t.id);
+  }
+  return { plan: "ci/plan@1", tree, policy_digest: policy.digest, plan_digest: digestOf(sorted.map((t) => t.task_key).sort()), tasks: sorted };
+}
+
+/** @param {unknown} n */
+const isCount = (n) => typeof n === "number" && Number.isInteger(n) && n >= 0;
+
+/**
+ * Why one record cannot discharge a task, or "".
+ * @param {Task} task
+ * @param {Record<string, any>} e
+ * @param {number} now
+ * @param {number} maxAgeMs
+ */
+function rejection(task, e, now, maxAgeMs) {
+  if (e.obligation !== task.obligation || e.shard !== task.shard) return "names a different obligation or shard";
+  if (e.inputs_digest !== task.inputs_digest || e.env_digest !== task.env_digest || e.engine_digest !== task.engine_digest) return "digests do not match the plan";
+  if (!isObject(e.producer) || e.producer.kind !== "executor") return "was not produced by the executor";
+  if (!Number.isInteger(e.producer.attempt) || e.producer.attempt < 1) return "has no valid attempt";
+  const at = typeof e.created_at === "string" ? Date.parse(e.created_at) : NaN;
+  if (!Number.isFinite(at) || at > now + 5 * 60 * 1000 || now - at > maxAgeMs) return "is stale or has an invalid time";
+  if (!OUTCOMES.includes(e.outcome)) return "has an unknown outcome";
+  if (e.outcome !== "pass") return `outcome is ${e.outcome}`;
+  if (e.exit_code !== 0) return "exit code is not 0";
+  const c = e.counts;
+  if (!isObject(c) || !isCount(c.executed) || !isCount(c.failed) || !isCount(c.skipped)) return "counts are invalid";
+  if (c.failed > 0) return `${c.failed} failed`;
+  if (c.executed < task.min_executed) return `executed ${c.executed}, needs ${task.min_executed}`;
+  return "";
+}
+
+/**
+ * Decide whether every planned shard is discharged.
+ * Unsigned evidence counts only inside the run that produced it.
+ * @param {Plan} plan
+ * @param {unknown[]} evidence
+ * @param {{ run: string, now: number, maxAgeHours?: number }} ctx
+ */
+function verify(plan, evidence, ctx) {
+  const maxAgeMs = (ctx.maxAgeHours ?? 24) * 3600 * 1000;
+  /** @type {Map<string, Record<string, any>[]>} */
+  const byKey = new Map();
+  /** @type {{ task: string, reason: string }[]} */
+  const ignored = [];
+  for (const e of evidence) {
+    if (!isObject(e) || e.evidence !== "ci/evidence@1" || typeof e.task_key !== "string") {
+      ignored.push({ task: "", reason: "not an evidence record" });
+    } else if (!ctx.run || !isObject(e.producer) || e.producer.run !== ctx.run) {
+      ignored.push({ task: `${e.obligation}/${e.shard}`, reason: "unsigned evidence from another run" });
+    } else {
+      byKey.set(e.task_key, [...(byKey.get(e.task_key) || []), e]);
+    }
+  }
+  /** @type {{ obligation: string, shard: string, by: string, evidence: string }[]} */
+  const discharged = [];
+  /** @type {{ obligation: string, shard: string, reason: string }[]} */
+  const missing = [];
+  const ok = new Set();
+  for (const task of plan.tasks) {
+    const records = byKey.get(task.task_key) || [];
+    let reason = "";
+    if (!records.length) reason = "no evidence";
+    else if (records.length > 1) reason = `${records.length} evidence records for one shard`;
+    else reason = rejection(task, records[0], ctx.now, maxAgeMs);
+    if (!reason && !task.needs.every((n) => ok.has(n))) reason = "a dependency is not discharged";
+    const where = { obligation: task.obligation, shard: task.shard };
+    if (reason) {
+      missing.push({ ...where, reason });
+    } else {
+      ok.add(task.id);
+      discharged.push({ ...where, by: "executed", evidence: digestOf(records[0]) });
+    }
+  }
+  return {
+    proof: "ci/proof@1",
+    tree: plan.tree,
+    policy_digest: plan.policy_digest,
+    plan_digest: plan.plan_digest,
+    run: ctx.run,
+    signed: false,
+    discharged,
+    missing,
+    ignored,
+    verdict: plan.tasks.length > 0 && missing.length === 0 ? "pass" : "fail",
+  };
+}
+
+module.exports = { canonical, sha256, digestOf, parsePolicy, effectivePolicy, parseProposal, buildPlan, verify };
+
+
+/***/ },
+
 /***/ 664
 (module) {
 
@@ -1546,6 +2110,265 @@ function parseRunnerOutput(text, kind) {
 }
 
 module.exports = { parseCargoCounts, parsePytestCounts, parseRunnerOutput };
+
+
+/***/ },
+
+/***/ 955
+(module, __unused_webpack_exports, __nccwpck_require__) {
+
+
+
+// Content digests over tracked files. New files enter the digest by default.
+
+const crypto = __nccwpck_require__(598);
+const fs = __nccwpck_require__(24);
+const path = __nccwpck_require__(760);
+const { spawnSync } = __nccwpck_require__(421);
+const { InputError } = __nccwpck_require__(357);
+
+const MAX_BUFFER = 256 * 1024 * 1024;
+
+/**
+ * @param {string} workdir
+ * @param {string[]} args
+ * @param {string} [input]
+ * @returns {string}
+ */
+function git(workdir, args, input) {
+  const result = spawnSync("git", args, { cwd: workdir, encoding: "utf8", input, maxBuffer: MAX_BUFFER });
+  if (result.status !== 0) {
+    throw new Error(`git ${args[0]} failed: ${String(result.stderr || result.error || "").trim()}`);
+  }
+  return result.stdout;
+}
+
+/** @param {unknown} value */
+function posix(value) {
+  return String(value).replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+/** @param {string} pattern */
+function isGlob(pattern) {
+  return /[*?[{]/.test(pattern);
+}
+
+/**
+ * Strict glob: `**` spans directories, `*` and `?` stay inside one segment.
+ * @param {string} pattern
+ * @returns {RegExp}
+ */
+function strictGlob(pattern) {
+  const text = posix(pattern);
+  if (/[[\]{}]/.test(text)) {
+    throw new InputError(`glob ${JSON.stringify(pattern)} is not supported; use *, **, and ? only`);
+  }
+  let out = "^";
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "*" && text[i + 1] === "*") {
+      i += 1;
+      if (text[i + 1] === "/") {
+        i += 1;
+        out += "(?:.*/)?";
+      } else {
+        out += ".*";
+      }
+    } else if (ch === "*") {
+      out += "[^/]*";
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else {
+      out += ch.replace(/[.+^$()|\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`${out}$`, "s");
+}
+
+/**
+ * @typedef {{ mode: string, id: string }} TreeEntry
+ */
+
+/**
+ * Tracked files under workdir, relative to it.
+ * @param {string} workdir
+ * @returns {Map<string, TreeEntry>}
+ */
+function listTracked(workdir) {
+  /** @type {Map<string, TreeEntry>} */
+  const files = new Map();
+  for (const line of git(workdir, ["ls-files", "-s", "-z"]).split("\0")) {
+    if (!line) {
+      continue;
+    }
+    const tab = line.indexOf("\t");
+    const [mode, id, stage] = line.slice(0, tab).split(" ");
+    if (stage !== "0") {
+      throw new Error(`unmerged path in index: ${line.slice(tab + 1)}`);
+    }
+    files.set(line.slice(tab + 1), { mode, id });
+  }
+  return files;
+}
+
+/**
+ * Hash many files with one `git hash-object --stdin-paths`.
+ * @param {string} workdir
+ * @param {string[]} paths
+ * @param {Map<string, TreeEntry>} [tracked]
+ * @returns {Record<string, string>}
+ */
+function hashFiles(workdir, paths, tracked) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  /** @type {string[]} */
+  const batch = [];
+  for (const rel of paths) {
+    const entry = tracked && tracked.get(rel);
+    if (entry && entry.mode === "160000") {
+      out[rel] = `gitlink:${entry.id}`;
+      continue;
+    }
+    const full = path.resolve(workdir, rel);
+    let stat;
+    try {
+      stat = fs.lstatSync(full);
+    } catch {
+      if (entry) {
+        out[rel] = "deleted";
+        continue;
+      }
+      throw new Error(`declared input is missing: ${rel}`);
+    }
+    if (stat.isSymbolicLink()) {
+      out[rel] = `link:${fs.readlinkSync(full)}`;
+    } else if (!stat.isFile()) {
+      throw new Error(`declared input is not a file: ${rel}`);
+    } else if (/[\r\n]/.test(rel) || rel.startsWith('"')) {
+      out[rel] = git(workdir, ["hash-object", "--", rel]).trim();
+    } else {
+      batch.push(rel);
+    }
+  }
+  if (batch.length) {
+    // --stdin-paths resolves from the repository root.
+    const prefix = git(workdir, ["rev-parse", "--show-prefix"]).trim();
+    const input = batch.map((rel) => `${prefix}${rel}\n`).join("");
+    const ids = git(workdir, ["hash-object", "--stdin-paths"], input).trim().split(/\r?\n/);
+    if (ids.length !== batch.length) {
+      throw new Error(`git hash-object returned ${ids.length} ids for ${batch.length} files`);
+    }
+    batch.forEach((rel, i) => {
+      out[rel] = ids[i];
+    });
+  }
+  if (tracked) {
+    for (const rel of Object.keys(out)) {
+      const entry = tracked.get(rel);
+      if (entry && entry.mode === "100755") {
+        out[rel] = `x:${out[rel]}`;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Expand declared files, directories, and globs. A pattern that matches
+ * nothing is an error.
+ * @param {string} workdir
+ * @param {unknown[]} inputs
+ * @param {Map<string, TreeEntry>} tracked
+ * @returns {string[]}
+ */
+function expandInputs(workdir, inputs, tracked) {
+  /** @type {Set<string>} */
+  const out = new Set();
+  const all = [...tracked.keys()];
+  for (const raw of inputs || []) {
+    if (typeof raw !== "string" || !raw.trim()) {
+      throw new InputError(`declared input must be a non-empty string; got ${JSON.stringify(raw)}`);
+    }
+    const rel = posix(raw);
+    if (tracked.has(rel)) {
+      out.add(rel);
+      continue;
+    }
+    let matched = null;
+    if (isGlob(rel)) {
+      const re = strictGlob(rel);
+      matched = all.filter((file) => re.test(file));
+    } else {
+      const full = path.resolve(workdir, rel);
+      if (fs.existsSync(full) && fs.statSync(full).isDirectory()) {
+        const prefix = rel === "." || rel === "./" ? "" : `${rel.replace(/\/+$/, "")}/`;
+        matched = all.filter((file) => file.startsWith(prefix));
+      }
+    }
+    if (matched === null) {
+      out.add(rel);
+    } else if (!matched.length) {
+      throw new Error(`declared input matches no tracked files: ${rel}`);
+    } else {
+      matched.forEach((file) => out.add(file));
+    }
+  }
+  return [...out].sort();
+}
+
+/**
+ * Files covered by a digest: every tracked file except excluded ones, plus
+ * every declared input. Declared inputs and `keep` files are never excluded.
+ * @param {string} workdir
+ * @param {{ inputs?: unknown[], exclude?: unknown, keep?: string[] }} spec
+ * @returns {{ files: string[], tracked: Map<string, TreeEntry> }}
+ */
+function selectFiles(workdir, spec) {
+  const exclude = spec.exclude == null ? [] : spec.exclude;
+  if (!Array.isArray(exclude) || exclude.some((item) => typeof item !== "string" || !item)) {
+    throw new InputError("exclude must be an array of glob strings");
+  }
+  const tracked = listTracked(workdir);
+  const excluded = exclude.map((item) => strictGlob(item));
+  const files = new Set(expandInputs(workdir, spec.inputs || [], tracked));
+  for (const rel of spec.keep || []) {
+    files.add(rel);
+  }
+  for (const rel of tracked.keys()) {
+    if (rel.startsWith(".github/") || !excluded.some((re) => re.test(rel))) {
+      files.add(rel);
+    }
+  }
+  return { files: [...files].sort(), tracked };
+}
+
+/**
+ * @param {Record<string, string>} blobs
+ * @returns {string}
+ */
+function digestBlobs(blobs) {
+  const hash = crypto.createHash("sha256");
+  for (const rel of Object.keys(blobs).sort()) {
+    hash.update(JSON.stringify([rel, blobs[rel]]));
+    hash.update("\n");
+  }
+  return hash.digest("hex");
+}
+
+/**
+ * @param {string} workdir
+ * @param {{ inputs?: unknown[], exclude?: unknown, keep?: string[] }} spec
+ */
+function treeDigest(workdir, spec) {
+  const { files, tracked } = selectFiles(workdir, spec);
+  if (!files.length) {
+    throw new Error("no tracked files to hash");
+  }
+  const blobs = hashFiles(workdir, files, tracked);
+  return { digest: digestBlobs(blobs), blobs, count: files.length };
+}
+
+module.exports = { isGlob, strictGlob, listTracked, hashFiles, expandInputs, selectFiles, digestBlobs, treeDigest };
 
 
 /***/ },
@@ -2377,6 +3200,20 @@ module.exports = {
   utcToday,
 };
 
+
+/***/ },
+
+/***/ 421
+(module) {
+
+module.exports = require("node:child_process");
+
+/***/ },
+
+/***/ 598
+(module) {
+
+module.exports = require("node:crypto");
 
 /***/ },
 

@@ -206,6 +206,7 @@ jobs:
           needs-json: ${{ toJSON(needs) }}
           junit-dir: junit-artifacts
           output-path: ci-summary.json
+          github-token: ${{ github.token }}
       - name: Upload ci-summary.json
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -24,6 +24,7 @@ const ACTIONS = [
   "result-reuse",
   "runner-env",
   "fleet-board-sync",
+  "ci-evidence",
 ];
 
 /**
@@ -64,6 +65,9 @@ async function buildOne(name, outDir) {
     if (fs.existsSync(duplicate)) {
       fs.rmSync(duplicate);
     }
+  }
+  if (name === "ci-evidence") {
+    fs.copyFileSync(path.join(ROOT, "tools", "capture-test-output.ps1"), path.join(outDir, "capture-test-output.ps1"));
   }
   if (name === "runner-env") {
     for (const rel of listFiles(outDir)) {

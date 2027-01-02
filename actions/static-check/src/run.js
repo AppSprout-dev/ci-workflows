@@ -194,6 +194,7 @@ async function runStaticCheck(options) {
           owner: options.owner,
           overrideRel: config.baselineOverride,
           workdir,
+          baseSha,
           apiUrl: options.apiUrl,
           fetchImpl: options.fetchImpl,
         });

@@ -20,6 +20,8 @@ const { aggregate } = require("../lib/escape-ledger");
 
 const coverage = require("./coverage-gate");
 
+const evidence = require("../lib/evidence");
+
 const ROOT = path.resolve(__dirname, "..");
 
 const greenNeeds = {
@@ -120,6 +122,22 @@ const checks = [
         ctx.ci.jobs["self-tests"].steps.pop();
       }
       return coverage.checkManifest(ctx).join("; ");
+    },
+  },
+  {
+    rule: "evidence-verifier",
+    run: (doc) => {
+      const policy = evidence.effectivePolicy(null, { policy: "ci/policy@1", obligations: [{ id: "unit", kind: "test", runner: { adapter: "command", argv: ["t"] } }] });
+      const plan = evidence.buildPlan({ policy, blobs: { a: "1" }, engine: "e" });
+      const now = Date.now();
+      const t = plan.tasks[0];
+      const proof = evidence.verify(plan, [{
+        evidence: "ci/evidence@1", task_key: t.task_key, obligation: t.obligation, shard: t.shard,
+        inputs_digest: t.inputs_digest, env_digest: t.env_digest, engine_digest: t.engine_digest,
+        outcome: "pass", exit_code: 0, counts: { executed: 1, failed: 0, skipped: 0 },
+        producer: { kind: doc.evidence_producer, run: "r", attempt: 1 }, created_at: new Date(now).toISOString(),
+      }], { run: "r", now });
+      return proof.verdict === "pass" ? "" : proof.missing[0].reason;
     },
   },
 ];

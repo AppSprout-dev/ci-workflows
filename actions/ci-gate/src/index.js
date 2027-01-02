@@ -2,7 +2,8 @@
 
 const core = require("../../../lib/action");
 const { errorMessage } = require("../../../lib/errors");
-const { parseBoolean, parseZeroWorkGuard } = require("../../../lib/validate");
+const { parseBoolean, parseCanonical, parseZeroWorkGuard } = require("../../../lib/validate");
+const { shadowProof } = require("../../../lib/evidence-shadow");
 const { loadWorkCounts } = require("../../../lib/counts");
 const {
   evaluateZeroWork,
@@ -463,6 +464,36 @@ async function run() {
     workCounts: loadWorkCounts(workCountDir),
     allowJobs: allow.jobs,
   });
+  const evidenceMode = parseCanonical(core.getRawInput("evidence"), "evidence", parseZeroWorkGuard, { allowEmpty: true });
+  if (evidenceMode !== "off") {
+    let agrees = false;
+    try {
+      const buildBeforeTest = parseBoolean(core.getInput("build-before-test") || "false", "build-before-test", { defaultValue: false });
+      const testJob = buildBeforeTest ? "test-after-build" : "test";
+      const guarded = result.zeroWork && result.zeroWork.records[testJob];
+      const proof = shadowProof({
+        needs,
+        commands: { lint: core.getInput("lint-command"), test: core.getInput("test-command"), build: core.getInput("build-command"), buildBeforeTest },
+        requireWork: zeroWorkGuard === "enforce" && !(guarded && guarded.verdict === "opted-out"),
+        workCounts: loadWorkCounts(workCountDir),
+        commit: process.env.GITHUB_SHA || "",
+        run: `${process.env.GITHUB_REPOSITORY || ""}/${process.env.GITHUB_RUN_ID || "local"}`,
+        attempt: Number(process.env.GITHUB_RUN_ATTEMPT) || 1,
+        now: Date.now(),
+      });
+      agrees = (proof.verdict === "pass") === result.ok;
+      core.info(`evidence: ${proof.verdict} (${agrees ? "agrees with" : "DISAGREES with"} ci-gate)`);
+      core.info(JSON.stringify(proof));
+      if (evidenceMode === "enforce" && proof.verdict !== "pass") {
+        result.ok = false;
+      }
+    } catch (err) {
+      core.info(`evidence: could not evaluate: ${errorMessage(err)}`);
+    }
+    if (evidenceMode === "enforce" && !agrees) {
+      result.ok = false;
+    }
+  }
   const text = render(result);
   core.info(text);
   await core.summary.addHeading("ci-gate", 2).addRaw(`${text}\n`).write();
