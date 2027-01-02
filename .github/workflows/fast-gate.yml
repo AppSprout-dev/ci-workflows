@@ -417,6 +417,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          integration-branch: ${{ inputs.integration-branch }}
           extra-json: "{}"
       - name: Lint
         if: inputs.shell != 'pwsh'
@@ -536,6 +537,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          integration-branch: ${{ inputs.integration-branch }}
           extra-json: ${{ inputs.test-select != 'off' && format('{{"mode":"{0}","args":"{1}"}}', steps.test_select.outputs.mode, steps.test_select.outputs.args) || '{}' }}
       - name: Look up a passing result
         id: reuse
@@ -548,6 +550,7 @@ jobs:
           command: ${{ inputs.test-command }}
           working-directory: ${{ inputs.working-directory }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          integration-branch: ${{ inputs.integration-branch }}
           record-dir: ${{ steps.runner_env.outputs.isolated == 'true' && format('{0}/result-reuse', steps.runner_env.outputs.cache_root) || format('{0}/result-reuse', runner.temp) }}
           extra-json: ${{ inputs.test-select != 'off' && format('{{"mode":"{0}","args":"{1}"}}', steps.test_select.outputs.mode, steps.test_select.outputs.args) || '{}' }}
           junit-path: ${{ runner.temp }}/junit.xml
@@ -632,6 +635,7 @@ jobs:
           command: ${{ inputs.test-command }}
           working-directory: ${{ inputs.working-directory }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          integration-branch: ${{ inputs.integration-branch }}
           record-dir: ${{ steps.runner_env.outputs.isolated == 'true' && format('{0}/result-reuse', steps.runner_env.outputs.cache_root) || format('{0}/result-reuse', runner.temp) }}
           extra-json: ${{ inputs.test-select != 'off' && format('{{"mode":"{0}","args":"{1}"}}', steps.test_select.outputs.mode, steps.test_select.outputs.args) || '{}' }}
           junit-path: ${{ runner.temp }}/junit.xml
@@ -772,6 +776,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          integration-branch: ${{ inputs.integration-branch }}
           extra-json: "{}"
       - name: Build
         if: inputs.shell != 'pwsh'
@@ -862,6 +867,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ci-workflows-sha: ${{ job.workflow_sha }}
+          integration-branch: ${{ inputs.integration-branch }}
           extra-json: "{}"
       - name: Clear stale test reports
         uses: ./.ci-workflows/actions/work-count

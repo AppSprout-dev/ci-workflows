@@ -9,12 +9,13 @@ const { reportReuseLookup, scoreReuseMatch } = require("../../../lib/report-mode
 const {
   computeReuseKey,
   reuseDecision,
-  inspectRecord,
-  saveSuccess,
-  restoreSuccess,
   reuseEligibility,
   isForkPullRequest,
+  jobKeyOptions,
+  engineIdentity,
+  DEFAULT_WORKFLOW,
 } = require("../../../lib/result-reuse");
+const { trustFor, saveRecord, findRecord, restoreRecord } = require("../../../lib/reuse-store");
 
 /**
  * @param {string} filePath
@@ -139,7 +140,7 @@ async function run() {
   const recordDir =
     core.getInput("record-dir") ||
     path.join(process.env.CI_RUNNER_CACHE_ROOT || process.env.RUNNER_TEMP || ".", "result-reuse");
-  const workflowPath = core.getInput("workflow-path") || ".github/workflows/fast-gate.yml";
+  const workflowPath = core.getInput("workflow-path") || DEFAULT_WORKFLOW;
   const extraRaw = core.getInput("extra-json") || "";
   /** @type {Record<string, unknown>} */
   let extra = {};
@@ -148,6 +149,7 @@ async function run() {
   }
   const config = readReuseConfig(path.resolve(workdir, configPath));
   const job = (config.jobs && config.jobs[jobId]) || { inputs: [] };
+  const options = jobKeyOptions(job);
   const fork = isForkPullRequest(process.env.GITHUB_EVENT_NAME || "", process.env);
   const eligible = reuseEligibility(
     jobId,
@@ -161,7 +163,7 @@ async function run() {
   );
 
   /**
-   * @param {{ skip: boolean, outcome: string, reason: string, reused_from_run?: string, key?: string, would_reuse?: boolean, prediction?: string, reuse_mode?: string }} decision
+   * @param {{ skip: boolean, outcome: string, reason: string, reused_from_run?: string, key?: string, would_reuse?: boolean, prediction?: string, reuse_mode?: string, recorded?: boolean, tier?: string }} decision
    */
   const finish = (decision) => {
     const reportMode = reuseMode === "report" && mode === "lookup";
@@ -195,7 +197,10 @@ async function run() {
         reportMode
           ? decision.prediction || (decision.would_reuse ? "would-reuse" : "would-run")
           : existing.prediction || "",
-      recorded: mode === "record" ? true : Boolean(existing.recorded),
+      recorded: mode === "record" ? Boolean(decision.recorded) : Boolean(existing.recorded),
+      record_reason: mode === "record" ? decision.reason : "",
+      trust_tier: decision.tier || existing.trust_tier || "",
+      run_id: process.env.GITHUB_RUN_ID || "local",
       repository: process.env.GITHUB_REPOSITORY || "",
     });
   };
@@ -218,57 +223,81 @@ async function run() {
   const key = computeReuseKey({
     jobId,
     command,
-    args: Array.isArray(job.args) ? job.args : [],
-    inputs: job.inputs,
+    args: options.args,
+    inputs: options.inputs,
+    exclude: options.exclude,
     workdir,
     reuseConfigPath: configPath,
     workflowPath,
-    ciWorkflowsSha: core.getInput("ci-workflows-sha") || process.env.GITHUB_SHA || "",
-    envNames: Array.isArray(job.env) ? job.env : [],
+    ciWorkflowsSha: core.getInput("ci-workflows-sha") || engineIdentity(__dirname),
+    envNames: options.envNames,
     extra,
     repository,
   });
+  const store = {
+    root: recordDir,
+    repository,
+    trust: trustFor(process.env, core.getInput("integration-branch")),
+    hmacKey: core.getInput("hmac-key"),
+    maxAgeHours: options.maxAgeHours,
+  };
+  const artifacts = {
+    junitPath: core.getInput("junit-path") || process.env.CI_JUNIT_PATH || "",
+    workCountPath: core.getInput("work-count-path") || "",
+  };
+  const runId = process.env.GITHUB_RUN_ID || "local";
 
   if (mode === "record") {
-    if (fork) {
-      finish({ skip: false, outcome: "ran", reason: "fork pull requests do not write reuse records", key: key.key });
-      core.info("result-reuse: fork pull requests do not write reuse records");
+    const looked = readExistingReport(workdir);
+    const sameRun = looked.mode === "lookup" && looked.job === jobId && looked.run_id === runId && looked.key;
+    if (sameRun && looked.key !== key.key) {
+      const reason = "not recorded: inputs changed after lookup";
+      finish({ skip: false, outcome: "ran", reason, key: key.key });
+      core.info(`result-reuse: ${reason}`);
       return;
     }
-    saveSuccess(
-      recordDir,
-      {
-        key: key.key,
-        result: "success",
-        run_id: process.env.GITHUB_RUN_ID || "local",
-        run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT || "1"),
-        commit: process.env.GITHUB_SHA || "",
-        event: process.env.GITHUB_EVENT_NAME || "",
-        ref: process.env.GITHUB_REF || "",
-        created: new Date().toISOString(),
-        repository,
-      },
-      {
-        junitPath: core.getInput("junit-path") || process.env.CI_JUNIT_PATH || "",
-        workCountPath: core.getInput("work-count-path") || "",
-      },
-    );
-    finish({ skip: false, outcome: "ran", reason: "recorded passing result", key: key.key });
-    core.info(`result-reuse: recorded ${key.key}`);
+    try {
+      saveRecord(
+        store,
+        {
+          key: key.key,
+          run_id: runId,
+          run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT || "1"),
+          commit: process.env.GITHUB_SHA || "",
+        },
+        artifacts,
+      );
+    } catch (err) {
+      finish({ skip: false, outcome: "ran", reason: errorMessage(err), key: key.key });
+      core.info(`result-reuse: ${errorMessage(err)}`);
+      return;
+    }
+    finish({ skip: false, outcome: "ran", reason: "recorded passing result", key: key.key, recorded: true, tier: store.trust.tier });
+    core.info(`result-reuse: recorded ${key.key} (${store.trust.tier})`);
     return;
   }
 
-  const inspected = inspectRecord(recordDir, key.key);
-  const decision = reuseDecision({
+  const inspected = findRecord(store, key.key);
+  /** @type {{ skip: boolean, outcome: string, reason: string, reused_from_run?: string }} */
+  let decision = reuseDecision({
     eligible: true,
     reason: eligible.reason,
     record: inspected.record,
     fork,
     tampered: inspected.tampered,
   });
+  if (!inspected.record && inspected.reason) {
+    decision = { ...decision, reason: inspected.reason };
+  }
+  if (decision.skip) {
+    const restored = restoreRecord(store, inspected.record, artifacts, reuseMode === "report");
+    if (!restored.ok) {
+      decision = { skip: false, outcome: "ran", reason: restored.reason };
+    }
+  }
   if (reuseMode === "report") {
     const reported = reportReuseLookup(decision);
-    finish({ ...reported, key: key.key });
+    finish({ ...reported, key: key.key, tier: reported.would_reuse ? inspected.record.tier : "" });
     core.info(`result-reuse: ${reported.prediction}; ${reported.reason}`);
     await core.summary
       .addHeading("result-reuse", 2)
@@ -283,23 +312,13 @@ async function run() {
       .write();
     return;
   }
-  if (decision.skip) {
-    const restored = restoreSuccess(recordDir, key.key, {
-      junitPath: core.getInput("junit-path") || process.env.CI_JUNIT_PATH || "",
-      workCountPath: core.getInput("work-count-path") || "",
-    });
-    if (!restored.ok) {
-      finish({ skip: false, outcome: "ran", reason: restored.reason, key: key.key });
-      core.info(`result-reuse: ran; ${restored.reason}`);
-      return;
-    }
-  }
   finish({
     skip: decision.skip,
     outcome: decision.outcome,
     reason: decision.reason,
     reused_from_run: decision.reused_from_run,
     key: key.key,
+    tier: decision.skip ? inspected.record.tier : "",
   });
   core.info(`result-reuse: ${decision.outcome}; ${decision.reason}`);
   await core.summary

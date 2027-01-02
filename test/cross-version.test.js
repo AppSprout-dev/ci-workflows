@@ -12,6 +12,7 @@ const { evaluate } = require("../actions/ci-gate/src/index");
 
 const ROOT = path.resolve(__dirname, "..");
 const RELEASES = [
+  { name: "v0.4.5", sha: "3d1a9aec8141926b7481a04f4b1978fcc4b05562" },
   { name: "v0.4.3", sha: "955617a5f83ed980b78c052a7e50e01f674e9d21" },
   { name: "v0.4.2", sha: "ab79f34f38277e1da71f154fd0e32462a5b68d64" },
   { name: "v0.4.1", sha: "c3feff2ed7bdd75cb8e94c74b441160421e5886b" },
@@ -194,7 +195,9 @@ describe("cross-version artifacts", () => {
         extra: {},
         repository: "example/app",
       });
-      assert.equal(currentKey.key, key);
+      // v0.5 keys cover the whole tree. Older records stay readable above but
+      // are never reused, because their hash is unkeyed.
+      assert.notEqual(currentKey.key, key);
 
       const lookupOut = path.join(work, "lookup.out");
       fs.writeFileSync(lookupOut, "");
@@ -218,8 +221,8 @@ describe("cross-version artifacts", () => {
         },
       });
       assert.equal(lookup.status, 0, lookup.stderr || lookup.stdout);
-      assert.equal(outputValue(lookupOut, "skip"), "true");
-      assert.equal(outputValue(lookupOut, "key"), key);
+      assert.equal(outputValue(lookupOut, "skip"), "false");
+      assert.equal(outputValue(lookupOut, "key"), currentKey.key);
 
       const shadowOut = path.join(work, "shadow.out");
       fs.writeFileSync(shadowOut, "");
@@ -240,8 +243,8 @@ describe("cross-version artifacts", () => {
         },
       });
       assert.equal(shadow.status, 0, shadow.stderr || shadow.stdout);
-      assert.equal(outputValue(shadowOut, "key"), key);
-      assert.equal(outputValue(shadowOut, "prediction"), "would-reuse");
+      assert.equal(outputValue(shadowOut, "key"), currentKey.key);
+      assert.equal(outputValue(shadowOut, "prediction"), "would-run");
 
       if (previousRepo === undefined) {
         delete process.env.GITHUB_REPOSITORY;
@@ -344,7 +347,7 @@ describe("cross-version artifacts", () => {
   });
 
   it("lets a v0.4.4 post step release a slot claimed by v0.4.3 setup", () => {
-    const prev = extractRelease(RELEASES[0]);
+    const prev = extractRelease(RELEASES[1]);
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "cross-slot-"));
     const cache = path.join(work, "cache");
     const outFile = path.join(work, "github.output");
@@ -386,7 +389,7 @@ describe("cross-version artifacts", () => {
   });
 
   it("counts cargo output on this release and still reads a v0.4.3 JUnit work-count", () => {
-    const prev = extractRelease(RELEASES[0]);
+    const prev = extractRelease(RELEASES[1]);
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "cross-cargo-"));
     const cargoOut = path.join(work, "cargo.txt");
     fs.copyFileSync(path.join(ROOT, "test/fixtures/counts/cargo-pass.txt"), cargoOut);

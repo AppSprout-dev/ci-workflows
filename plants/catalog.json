@@ -204,6 +204,25 @@
       },
       "targets": "validate-inputs",
       "source": "v0.5.0 audit"
+    },
+    {
+      "id": "pr-record-on-main",
+      "what": "Offer a pull request's reuse record to the default branch",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/v050.json",
+        "find": "\"reuse_writer_event\": \"push\"",
+        "replace": "\"reuse_writer_event\": \"pull_request\"",
+        "expect_matches": 1
+      },
+      "expect": {
+        "gate": "red",
+        "signal": {
+          "rule": "reuse-trust"
+        }
+      },
+      "targets": "result-reuse",
+      "source": "v0.5.0 audit"
     }
   ]
 }

@@ -3,5 +3,6 @@
   "reported_failures": 0,
   "perf_sample": "12",
   "custom_job_result": "success",
-  "mode_input": "enforce"
+  "mode_input": "enforce",
+  "reuse_writer_event": "push"
 }

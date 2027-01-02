@@ -1,5 +1,6 @@
 "use strict";
 
+const { saveRecord, trustFor, findRecord } = require("../lib/reuse-store");
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -7,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { loadConfig, buildMap, writeMap, selectTests, readMap } = require("../lib/test-select");
-const { computeReuseKey, reuseDecision, saveSuccess, inspectRecord } = require("../lib/result-reuse");
+const { computeReuseKey, reuseDecision, } = require("../lib/result-reuse");
 const { scoreWouldHaveMissed, reportReuseLookup, scoreReuseMatch } = require("../lib/report-mode");
 const { buildSummary } = require("../actions/ci-summary/src/index");
 
@@ -143,6 +144,7 @@ describe("v0.4.2 report mode", () => {
         "INPUT_SELECT-MODE": "report",
         "INPUT_OUTPUT-PATH": "test-select.json",
         GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_PATH: "",
       },
       dir,
     );
@@ -280,22 +282,15 @@ describe("v0.4.2 report mode", () => {
       repository: "example/app",
       extra: {},
     });
-    saveSuccess(
-      records,
-      {
-        key: key.key,
-        result: "success",
-        run_id: "77",
-        run_attempt: 1,
-        commit: "abc",
-        event: "push",
-        ref: "refs/heads/main",
-        created: "2026-12-31T00:00:00Z",
-        repository: "example/app",
-      },
+    saveRecord(
+      { root: records, repository: "example/app", trust: trustFor({ GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" }) },
+      { key: key.key, run_id: "77", run_attempt: 1, commit: "abc" },
       {},
     );
-    const inspected = inspectRecord(records, key.key);
+    const inspected = findRecord(
+      { root: records, repository: "example/app", trust: trustFor({ GITHUB_EVENT_NAME: "pull_request" }) },
+      key.key,
+    );
     const enforce = reuseDecision({
       eligible: true,
       reason: "eligible",
@@ -319,6 +314,7 @@ describe("v0.4.2 report mode", () => {
         "INPUT_CI-WORKFLOWS-SHA": "abc",
         GITHUB_REPOSITORY: "example/app",
         GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_PATH: "",
       },
       dir,
     );

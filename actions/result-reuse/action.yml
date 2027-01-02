@@ -1,6 +1,6 @@
 name: result-reuse
 description: >
-  Skip a job only when a cryptographic key over every declared input matches a
+  Skip a job only when a cryptographic key over the tracked tree matches a
   previously passing result. Any doubt runs the job. Report mode records
   would-reuse and still runs the job. Shadow mode is separate.
 author: AppSprout-dev
@@ -33,7 +33,7 @@ inputs:
     required: false
     default: ""
   workflow-path:
-    description: Workflow file hashed into the key.
+    description: Workflow file hashed into the key. The default resolves to the calling workflow.
     required: false
     default: .github/workflows/fast-gate.yml
   working-directory:
@@ -41,7 +41,7 @@ inputs:
     required: false
     default: "."
   ci-workflows-sha:
-    description: ci-workflows commit hashed into the key.
+    description: ci-workflows commit hashed into the key. Empty uses a digest of this action.
     required: false
     default: ""
   kind:
@@ -58,6 +58,14 @@ inputs:
     default: ""
   work-count-path:
     description: Work-count path to restore or record.
+    required: false
+    default: ""
+  integration-branch:
+    description: Branch whose records are trusted everywhere. Empty uses the repository default branch.
+    required: false
+    default: ""
+  hmac-key:
+    description: Optional secret that authenticates reuse records. Empty uses a key generated in the record directory.
     required: false
     default: ""
 outputs:

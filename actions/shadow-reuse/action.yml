@@ -44,6 +44,14 @@ inputs:
     description: Extra key material such as the test-selection fingerprint. Empty hashes the same empty object as result-reuse.
     required: false
     default: ""
+  integration-branch:
+    description: Branch whose records are trusted everywhere. Empty uses the repository default branch.
+    required: false
+    default: ""
+  hmac-key:
+    description: Optional secret that authenticates reuse records. Empty uses a key generated in the record directory.
+    required: false
+    default: ""
 outputs:
   prediction:
     description: would-reuse or would-run.

@@ -6,11 +6,11 @@ const core = require("../../../lib/action");
 const { errorMessage } = require("../../../lib/errors");
 const {
   eligibility,
-  readRecord,
   shadowDecision,
   configChanged,
 } = require("../../../lib/reuse");
-const { computeReuseKey } = require("../../../lib/result-reuse");
+const { computeReuseKey, jobKeyOptions, engineIdentity, DEFAULT_WORKFLOW } = require("../../../lib/result-reuse");
+const { trustFor, findRecord, isForeignRun } = require("../../../lib/reuse-store");
 
 /**
  * @param {string} filePath
@@ -31,8 +31,8 @@ async function run() {
   const jobId = core.getInput("job-id", { required: true });
   const command = core.getInput("command") || "";
   const configPath = core.getInput("config") || ".ci/reuse.json";
-  const recordDir = core.getInput("record-dir") || path.join(process.env.RUNNER_TEMP || ".", "shadow-reuse");
-  const workflowPath = core.getInput("workflow-path") || ".github/workflows/fast-gate.yml";
+  const recordDir = core.getInput("record-dir") || path.join(process.env.CI_RUNNER_CACHE_ROOT || process.env.RUNNER_TEMP || ".", "result-reuse");
+  const workflowPath = core.getInput("workflow-path") || DEFAULT_WORKFLOW;
   const baseSha = core.getInput("base-sha") || "";
   const kind = core.getInput("kind") || jobId;
   const extraRaw = core.getInput("extra-json") || "";
@@ -48,24 +48,35 @@ async function run() {
       kind,
       nondeterministic: Boolean(job.nondeterministic),
       inputs: job.inputs || [],
-      fork: String(process.env.GITHUB_EVENT_NAME || "") === "pull_request" && Boolean(job.fork),
+      fork: String(process.env.GITHUB_EVENT_NAME || "") === "pull_request" && Boolean(job.fork) || isForeignRun(process.env),
     });
     let decision = { prediction: "would-run", reason: eligible.reason, skip: false };
     if (eligible.eligible) {
+      const options = jobKeyOptions(job);
       const key = computeReuseKey({
         jobId,
         command,
-        args: Array.isArray(job.args) ? job.args : [],
-        inputs: job.inputs,
+        args: options.args,
+        inputs: options.inputs,
+        exclude: options.exclude,
         workdir,
         reuseConfigPath: configPath,
         workflowPath,
-        ciWorkflowsSha: core.getInput("ci-workflows-sha") || process.env.GITHUB_SHA || "",
-        envNames: Array.isArray(job.env) ? job.env : [],
+        ciWorkflowsSha: core.getInput("ci-workflows-sha") || engineIdentity(__dirname),
+        envNames: options.envNames,
         extra,
       });
-      const record = readRecord(recordDir, key.key);
-      const changed = configChanged(workdir, baseSha, [configPath, workflowPath, ...(job.inputs || [])]);
+      const { record } = findRecord(
+        {
+          root: recordDir,
+          repository: String(process.env.GITHUB_REPOSITORY || ""),
+          trust: trustFor(process.env, core.getInput("integration-branch")),
+          hmacKey: core.getInput("hmac-key"),
+          maxAgeHours: options.maxAgeHours,
+        },
+        key.key,
+      );
+      const changed = configChanged(workdir, baseSha, [configPath, workflowPath, ...Object.keys(key.payload.inputs)]);
       decision = shadowDecision({
         eligible: true,
         reason: eligible.reason,

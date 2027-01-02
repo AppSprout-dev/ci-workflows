@@ -13,6 +13,9 @@ const { parseNumber } = require("../actions/perf-gate/src/index");
 
 const { parseCanonical, parseTestSelect } = require("../lib/validate");
 
+const os = require("node:os");
+const { trustFor, saveRecord, findRecord } = require("../lib/reuse-store");
+
 const ROOT = path.resolve(__dirname, "..");
 
 const greenNeeds = {
@@ -65,6 +68,21 @@ const checks = [
     run: (doc) => {
       parseCanonical(doc.mode_input, "test-select", parseTestSelect);
       return "";
+    },
+  },
+  {
+    rule: "reuse-trust",
+    run: (doc) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "repo-gate-reuse-"));
+      try {
+        const ref = doc.reuse_writer_event === "push" ? "refs/heads/main" : "refs/pull/1/merge";
+        const writer = trustFor({ GITHUB_EVENT_NAME: doc.reuse_writer_event, GITHUB_REF: ref });
+        saveRecord({ root, repository: "o/r", trust: writer }, { key: "k", run_id: "1", run_attempt: 1, commit: "c" }, {});
+        const reader = trustFor({ GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" });
+        return findRecord({ root, repository: "o/r", trust: reader }, "k").record ? "" : "record is not trusted on the default branch";
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
     },
   },
 ];

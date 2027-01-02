@@ -1,11 +1,11 @@
 "use strict";
 
+const { saveRecord, trustFor } = require("../lib/reuse-store");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { writeRecord } = require("../lib/reuse");
 const { computeReuseKey } = require("../lib/result-reuse");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -29,7 +29,7 @@ function main() {
   git(dir, ["config", "user.name", "ci"]);
   fs.writeFileSync(path.join(dir, "app.py"), "x = 1\n");
   fs.mkdirSync(path.join(dir, ".ci"));
-  fs.writeFileSync(path.join(dir, ".ci/reuse.json"), JSON.stringify({ jobs: { build: { inputs: ["app.py"] } } }));
+  fs.writeFileSync(path.join(dir, ".ci/reuse.json"), JSON.stringify({ jobs: { build: { inputs: ["app.py"], exclude: ["notes.txt"] } } }));
   fs.mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
   fs.writeFileSync(path.join(dir, ".github/workflows/fast-gate.yml"), "name: fast-gate\n");
   git(dir, ["add", "-A"]);
@@ -45,6 +45,7 @@ function main() {
     jobId: "build",
     command: "python3 -c \"import app\"",
     inputs: ["app.py"],
+    exclude: ["notes.txt"],
     workdir: dir,
     reuseConfigPath: ".ci/reuse.json",
     workflowPath: ".github/workflows/fast-gate.yml",
@@ -53,17 +54,11 @@ function main() {
     repository,
   });
   const recordDir = path.join(dir, "records");
-  writeRecord(recordDir, {
-    key: key.key,
-    result: "success",
-    run_id: "42",
-    run_attempt: 1,
-    commit: base,
-    event: "push",
-    ref: "refs/heads/main",
-    created: "2026-12-31T00:00:00Z",
-    repository,
-  });
+  saveRecord(
+    { root: recordDir, repository, trust: trustFor({ GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" }) },
+    { key: key.key, run_id: "42", run_attempt: 1, commit: base },
+    {},
+  );
 
   const output = path.join(dir, "github-output");
   fs.writeFileSync(output, "");

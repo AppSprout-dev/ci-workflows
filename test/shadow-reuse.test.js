@@ -1,5 +1,6 @@
 "use strict";
 
+const { saveRecord, trustFor } = require("../lib/reuse-store");
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -213,17 +214,11 @@ describe("shadow reuse", () => {
       extra: {},
       repository,
     });
-    writeRecord(records, {
-      key: key.key,
-      result: "success",
-      run_id: "42",
-      run_attempt: 1,
-      commit: "abc",
-      event: "push",
-      ref: "refs/heads/main",
-      created: "2026-12-31T00:00:00Z",
-      repository,
-    });
+    saveRecord(
+      { root: records, repository, trust: trustFor({ GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" }) },
+      { key: key.key, run_id: "42", run_attempt: 1, commit: "abc" },
+      {},
+    );
     const shadowOut = path.join(dir, "shadow.out");
     const reuseOut = path.join(dir, "reuse.out");
     fs.writeFileSync(shadowOut, "");
