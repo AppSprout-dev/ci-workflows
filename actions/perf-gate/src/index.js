@@ -23,23 +23,43 @@ function parseNumber(text) {
     throw new Error("command produced no output");
   }
   const last = lines[lines.length - 1].trim();
+  let payload;
   try {
-    const payload = JSON.parse(last);
-    if (payload && typeof payload === "object") {
-      for (const key of ["median_ms", "value", "ms", "elapsed_ms"]) {
-        if (payload[key] != null) {
-          return Number(payload[key]);
+    payload = JSON.parse(last);
+  } catch (_err) {
+    payload = undefined;
+  }
+  if (payload && typeof payload === "object") {
+    for (const key of ["median_ms", "value", "ms", "elapsed_ms"]) {
+      if (payload[key] != null) {
+        const parsed = finiteNumber(payload[key]);
+        if (parsed == null) {
+          throw new Error(`could not parse a finite number from ${key}: ${JSON.stringify(payload[key])}`);
         }
+        return parsed;
       }
     }
-  } catch (_err) {
-    // Fall through to numeric parse.
   }
-  const value = Number(last);
-  if (!Number.isFinite(value)) {
+  const value = finiteNumber(last);
+  if (value == null) {
     throw new Error(`could not parse a number from command output: ${last}`);
   }
   return value;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {number | null}
+ */
+function finiteNumber(raw) {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw !== "string" || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw.trim())) {
+    return null;
+  }
+  const value = Number(raw.trim());
+  return Number.isFinite(value) ? value : null;
 }
 
 /**
@@ -111,8 +131,8 @@ function parseLimit(raw, name) {
   if (!text) {
     return null;
   }
-  const value = Number(text);
-  if (!Number.isFinite(value)) {
+  const value = finiteNumber(text);
+  if (value == null) {
     throw new Error(`perf-gate: ${name} is not a finite number: ${text}`);
   }
   return value;
@@ -171,11 +191,14 @@ async function run() {
       throw new Error("reference workload median must be > 0");
     }
     const ratio = medianMs / referenceMs;
+    if (![medianMs, p95Ms, meanMs, referenceMs, ratio].every(Number.isFinite)) {
+      throw new Error("perf-gate: computed statistics are not finite numbers");
+    }
     const failures = [];
-    if (maxMedian != null && medianMs > maxMedian) {
+    if (maxMedian != null && !(medianMs <= maxMedian)) {
       failures.push(`median_ms ${medianMs} exceeded max_median_ms ${maxMedian}`);
     }
-    if (maxRatio != null && ratio > maxRatio) {
+    if (maxRatio != null && !(ratio <= maxRatio)) {
       failures.push(
         `ratio_vs_reference ${ratio} exceeded max_ratio ${maxRatio} (median_ms=${medianMs}, reference_ms=${referenceMs})`,
       );

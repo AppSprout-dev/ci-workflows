@@ -148,6 +148,7 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           event-name: schedule
           refresh-map: "true"
+          select-mode: ${{ inputs.test-select }}
       - name: Persist isolated selection map
         if: success() && inputs.test-select != 'off' && steps.runner_env.outputs.isolated == 'true'
         shell: bash

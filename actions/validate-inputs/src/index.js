@@ -3,6 +3,7 @@
 const core = require("../../../lib/action");
 const {
   parseBoolean,
+  parseCanonical,
   parseShell,
   parseToolchains,
   parseRunsOn,
@@ -27,8 +28,10 @@ function flag(name) {
 async function run() {
   const checked = [];
 
-  if (flag("check-shell") || core.getInput("shell")) {
-    const shell = parseShell(core.getInput("shell"), "shell");
+  if (flag("check-shell") || core.getRawInput("shell")) {
+    const shell = parseCanonical(core.getRawInput("shell"), "shell", (raw) => parseShell(raw, "shell"), {
+      allowEmpty: true,
+    });
     checked.push(`shell=${shell}`);
   }
   if (flag("check-toolchains") || core.getInput("toolchains")) {
@@ -67,17 +70,17 @@ async function run() {
   if (core.getInput("repeats")) {
     checked.push(`repeats=${parsePositiveInt(core.getInput("repeats"), "repeats", 200)}`);
   }
-  if (core.getInput("static-check") || flag("check-static-check")) {
-    checked.push(`static-check=${parseStaticCheck(core.getInput("static-check"))}`);
+  if (core.getRawInput("static-check") || flag("check-static-check")) {
+    checked.push(`static-check=${parseCanonical(core.getRawInput("static-check"), "static-check", parseStaticCheck)}`);
   }
-  if (core.getInput("zero-work-guard") || flag("check-zero-work-guard")) {
-    checked.push(`zero-work-guard=${parseZeroWorkGuard(core.getInput("zero-work-guard"))}`);
+  if (core.getRawInput("zero-work-guard") || flag("check-zero-work-guard")) {
+    checked.push(`zero-work-guard=${parseCanonical(core.getRawInput("zero-work-guard"), "zero-work-guard", parseZeroWorkGuard)}`);
   }
-  if (core.getInput("test-select") || flag("check-test-select")) {
-    checked.push(`test-select=${parseTestSelect(core.getInput("test-select"))}`);
+  if (core.getRawInput("test-select") || flag("check-test-select")) {
+    checked.push(`test-select=${parseCanonical(core.getRawInput("test-select"), "test-select", parseTestSelect)}`);
   }
-  if (core.getInput("result-reuse") || flag("check-result-reuse")) {
-    checked.push(`result-reuse=${parseResultReuse(core.getInput("result-reuse"))}`);
+  if (core.getRawInput("result-reuse") || flag("check-result-reuse")) {
+    checked.push(`result-reuse=${parseCanonical(core.getRawInput("result-reuse"), "result-reuse", parseResultReuse)}`);
   }
   if (core.getInput("max-workers") || flag("check-max-workers")) {
     checked.push(`max-workers=${parseMaxWorkers(core.getInput("max-workers")) || "(unchanged)"}`);

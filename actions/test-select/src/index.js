@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const core = require("../../../lib/action");
-const { errorMessage } = require("../../../lib/errors");
+const { errorMessage, isInputError } = require("../../../lib/errors");
 const { parseBoolean, parseEnum, parseTestSelect } = require("../../../lib/validate");
 const { loadConfig, buildMap, readMap, writeMap, selectTests } = require("../../../lib/test-select");
 const { scoreWouldHaveMissed } = require("../../../lib/report-mode");
@@ -65,7 +65,20 @@ async function scoreReport() {
 
 async function run() {
   const phase = parseEnum(core.getInput("phase"), "phase", ["select", "score"], "select");
-  parseTestSelect(core.getInput("select-mode") || "enforce");
+  const selectMode = parseTestSelect(core.getInput("select-mode") || "report");
+  if (selectMode === "off") {
+    const reason = "test-select is off";
+    const offPath = path.resolve(core.getInput("working-directory") || ".", core.getInput("output-path") || "test-select.json");
+    const off = { mode: "full", reason, selected: [], fail_closed: false, select_mode: "off", ran: "full" };
+    fs.writeFileSync(offPath, `${JSON.stringify(off, null, 2)}\n`);
+    core.setOutput("mode", "full");
+    core.setOutput("reason", reason);
+    core.setOutput("args", "");
+    core.setOutput("selected", "[]");
+    core.setOutput("run-mode", "full");
+    core.info(`test-select: full; ${reason}`);
+    return;
+  }
   if (phase === "score") {
     await scoreReport();
     return;
@@ -79,7 +92,6 @@ async function run() {
   const eventName = core.getInput("event-name") || process.env.GITHUB_EVENT_NAME || "";
   const ref = core.getInput("ref") || process.env.GITHUB_REF || "";
   const integrationBranch = core.getInput("integration-branch") || "main";
-  const selectMode = parseTestSelect(core.getInput("select-mode") || "enforce");
   const decision = selectTests({
     workdir,
     config,
@@ -108,7 +120,7 @@ async function run() {
     event: eventName,
     map_path: mapPath,
     language: config.language,
-    select_mode: selectMode === "off" ? "enforce" : selectMode,
+    select_mode: selectMode,
     ran: runMode,
   };
   fs.writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
@@ -139,7 +151,7 @@ if (require.main === module) {
     core.setOutput("reason", `selector error: ${errorMessage(err)}`);
     core.setOutput("args", "");
     core.setOutput("run-mode", "full");
-    if (/must be /.test(errorMessage(err))) {
+    if (isInputError(err)) {
       core.setFailed(errorMessage(err));
     }
     core.info(`test-select: full; selector error: ${errorMessage(err)}`);

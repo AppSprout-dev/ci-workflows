@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const core = require("../../../lib/action");
-const { errorMessage } = require("../../../lib/errors");
+const { errorMessage, InputError, isInputError } = require("../../../lib/errors");
 const { parseEnum, parseResultReuse } = require("../../../lib/validate");
 const { reportReuseLookup, scoreReuseMatch } = require("../../../lib/report-mode");
 const {
@@ -25,7 +25,7 @@ function readReuseConfig(filePath) {
   }
   const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
   if (!raw || typeof raw !== "object") {
-    throw new Error("reuse config must be an object");
+    throw new InputError("reuse config must be an object");
   }
   return raw;
 }
@@ -107,7 +107,29 @@ async function run() {
   const mode = parseEnum(core.getInput("mode"), "mode", ["lookup", "record", "verify"], "lookup");
   const workdir = core.getInput("working-directory") || ".";
   const jobId = core.getInput("job-id", { required: true });
-  const reuseMode = parseResultReuse(core.getInput("reuse-mode") || "enforce");
+  const reuseMode = parseResultReuse(core.getInput("reuse-mode") || "report");
+  if (reuseMode === "off") {
+    const reason = "result-reuse is off";
+    core.setOutput("skip", "false");
+    core.setOutput("outcome", "ran");
+    core.setOutput("reason", reason);
+    writeReport(workdir, {
+      job: jobId,
+      mode,
+      reuse_mode: "off",
+      outcome: "ran",
+      reason,
+      skip: false,
+      key: "",
+      reused_from_run: "",
+      would_reuse: false,
+      prediction: "",
+      recorded: false,
+      repository: process.env.GITHUB_REPOSITORY || "",
+    });
+    core.info(`result-reuse: ran; ${reason}`);
+    return;
+  }
   if (mode === "verify") {
     await verifyReport(workdir, jobId);
     return;
@@ -158,7 +180,7 @@ async function run() {
       ...existing,
       job: jobId,
       mode,
-      reuse_mode: reuseMode === "off" ? "enforce" : reuseMode,
+      reuse_mode: reuseMode,
       outcome: reportMode ? "ran" : mode === "record" && existing.outcome ? existing.outcome : decision.outcome,
       reason: mode === "record" && existing.reason ? existing.reason : decision.reason,
       skip: mode === "record" ? false : skip,
@@ -306,7 +328,7 @@ if (require.main === module) {
     } catch {
       // The job still runs. A missing report cannot skip work.
     }
-    if (/must be /.test(errorMessage(err))) {
+    if (isInputError(err)) {
       core.setFailed(errorMessage(err));
     }
     core.info(`result-reuse: ran; ${errorMessage(err)}`);

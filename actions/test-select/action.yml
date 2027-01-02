@@ -42,9 +42,9 @@ inputs:
     required: false
     default: test-select.json
   select-mode:
-    description: off, report, or enforce. Report computes the same selection as enforce and still runs the full suite.
+    description: off, report, or enforce. Default report computes the same selection as enforce and still runs the full suite. off always runs the full suite.
     required: false
-    default: enforce
+    default: report
   phase:
     description: select computes the selection. score reads the full-suite JUnit in report mode.
     required: false

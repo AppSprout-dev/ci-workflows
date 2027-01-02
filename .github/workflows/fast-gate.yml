@@ -665,6 +665,7 @@ jobs:
           ref: ${{ github.ref }}
           integration-branch: ${{ inputs.integration-branch }}
           refresh-map: "true"
+          select-mode: ${{ inputs.test-select }}
       - name: Persist isolated selection map
         if: success() && inputs.test-select != 'off' && steps.runner_env.outputs.isolated == 'true' && github.event_name != 'pull_request'
         shell: bash

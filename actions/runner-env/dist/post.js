@@ -48,6 +48,9 @@ function runRelease() {
     ...process.env,
     CI_RUNNER_CACHE_ROOT: cacheRoot,
     CI_CACHE_SLOT: slot,
+    CI_CACHE_CLAIM_TOKEN: core.getState("cache_slot")
+      ? core.getState("cache_claim_token")
+      : process.env.CI_CACHE_CLAIM_TOKEN || "",
     CI_CACHE_MAX_GB: maxGb,
   };
   /** @type {{ command: string, args: string[] }} */
@@ -112,6 +115,17 @@ function getInput(name, options = {}) {
     throw new Error(`Input required and not supplied: ${name}`);
   }
   return text;
+}
+
+/**
+ * The input exactly as given, for checks that must match raw `if:` comparisons.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+function getRawInput(name) {
+  const value = process.env[inputName(name)];
+  return value == null ? "" : String(value);
 }
 
 /**
@@ -225,7 +239,7 @@ const summary = {
   },
 };
 
-module.exports = { getInput, setOutput, setFailed, info, error, saveState, getState, summary };
+module.exports = { getInput, getRawInput, setOutput, setFailed, info, error, saveState, getState, summary };
 
 
 /***/ },
@@ -243,7 +257,24 @@ function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
 
-module.exports = { errorMessage };
+/** An invalid input or config value. Actions fail on these instead of falling back. */
+class InputError extends Error {
+  /** @param {string} message */
+  constructor(message) {
+    super(message);
+    this.name = "InputError";
+  }
+}
+
+/**
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isInputError(err) {
+  return err instanceof InputError;
+}
+
+module.exports = { errorMessage, InputError, isInputError };
 
 
 /***/ },

@@ -1,4 +1,7 @@
 {
   "wrapped_command": "true | cat",
-  "reported_failures": 0
+  "reported_failures": 0,
+  "perf_sample": "12",
+  "custom_job_result": "success",
+  "mode_input": "enforce"
 }

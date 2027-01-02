@@ -130,6 +130,7 @@ describe("persistent local cache", () => {
         ...process.env,
         CI_RUNNER_CACHE_ROOT: path.join(cache, "linux-cache-runner"),
         CI_CACHE_SLOT: slot.trim(),
+        CI_CACHE_CLAIM_TOKEN: (output.match(/cache_claim_token=(.*)/) || [])[1],
         CI_CACHE_MAX_GB: "30",
       },
     });
@@ -377,6 +378,7 @@ describe("persistent local cache", () => {
         ...process.env,
         STATE_cache_root: path.join(cache, "seq-runner"),
         STATE_cache_slot: slotA,
+        STATE_cache_claim_token: (first.match(/cache_claim_token=(.*)/) || [])[1],
         STATE_cache_max_gb: "30",
       },
     });
@@ -492,6 +494,7 @@ describe("persistent local cache", () => {
         ...process.env,
         STATE_cache_root: path.join(cache, "holder-runner"),
         STATE_cache_slot: slotA,
+        STATE_cache_claim_token: (fs.readFileSync(outFile, "utf8").match(/cache_claim_token=(.*)/) || [])[1],
         STATE_cache_max_gb: "30",
       },
     });
@@ -502,6 +505,7 @@ describe("persistent local cache", () => {
         ...process.env,
         CI_RUNNER_CACHE_ROOT: path.join(cache, "holder-runner"),
         CI_CACHE_SLOT: slotB,
+        CI_CACHE_CLAIM_TOKEN: (fs.readFileSync(secondOut, "utf8").match(/cache_claim_token=(.*)/) || [])[1],
         CI_CACHE_MAX_GB: "30",
       },
     });

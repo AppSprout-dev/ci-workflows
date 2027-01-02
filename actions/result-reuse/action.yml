@@ -10,9 +10,9 @@ inputs:
     required: false
     default: lookup
   reuse-mode:
-    description: off, report, or enforce. Report looks up a matching record and still runs the job.
+    description: off, report, or enforce. Default report looks up a matching record and still runs the job. Only enforce skips. off does nothing.
     required: false
-    default: enforce
+    default: report
   job-result:
     description: Real job result used when mode is verify.
     required: false

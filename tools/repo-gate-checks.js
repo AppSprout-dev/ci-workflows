@@ -9,6 +9,10 @@ const { spawnSync } = require("node:child_process");
 const { evaluate } = require("../actions/ci-gate/src/index");
 const { makeCount } = require("../lib/counts");
 
+const { parseNumber } = require("../actions/perf-gate/src/index");
+
+const { parseCanonical, parseTestSelect } = require("../lib/validate");
+
 const ROOT = path.resolve(__dirname, "..");
 
 const greenNeeds = {
@@ -40,6 +44,27 @@ const checks = [
         },
       });
       return gate.ok ? "" : "a successful job reported failed tests";
+    },
+  },
+  {
+    rule: "perf-sample",
+    run: (doc) => {
+      parseNumber(JSON.stringify({ median_ms: doc.perf_sample }));
+      return "";
+    },
+  },
+  {
+    rule: "unknown-job",
+    run: (doc) => {
+      const gate = evaluate({ ...greenNeeds, custom: { result: doc.custom_job_result } }, { test: "test" });
+      return gate.ok ? "" : "a failed custom job reached the default gate";
+    },
+  },
+  {
+    rule: "canonical-mode",
+    run: (doc) => {
+      parseCanonical(doc.mode_input, "test-select", parseTestSelect);
+      return "";
     },
   },
 ];

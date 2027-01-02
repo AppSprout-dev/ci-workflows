@@ -147,6 +147,63 @@
       },
       "targets": "ci-gate report failures",
       "source": "v0.5.0 audit"
+    },
+    {
+      "id": "perf-nan-sample",
+      "what": "Emit a non-numeric perf sample",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/v050.json",
+        "find": "\"perf_sample\": \"12\"",
+        "replace": "\"perf_sample\": \"n/a\"",
+        "expect_matches": 1
+      },
+      "expect": {
+        "gate": "red",
+        "signal": {
+          "rule": "perf-sample"
+        }
+      },
+      "targets": "perf-gate",
+      "source": "v0.5.0 audit"
+    },
+    {
+      "id": "unknown-job-failed",
+      "what": "Fail a job the default gate does not know",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/v050.json",
+        "find": "\"custom_job_result\": \"success\"",
+        "replace": "\"custom_job_result\": \"failure\"",
+        "expect_matches": 1
+      },
+      "expect": {
+        "gate": "red",
+        "signal": {
+          "rule": "unknown-job"
+        }
+      },
+      "targets": "ci-gate default mode",
+      "source": "v0.5.0 audit"
+    },
+    {
+      "id": "padded-mode-input",
+      "what": "Pad a workflow mode input with whitespace",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/v050.json",
+        "find": "\"mode_input\": \"enforce\"",
+        "replace": "\"mode_input\": \" enforce\"",
+        "expect_matches": 1
+      },
+      "expect": {
+        "gate": "red",
+        "signal": {
+          "rule": "canonical-mode"
+        }
+      },
+      "targets": "validate-inputs",
+      "source": "v0.5.0 audit"
     }
   ]
 }

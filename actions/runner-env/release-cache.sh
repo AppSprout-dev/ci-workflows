@@ -8,12 +8,13 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 
 cache_root="${CI_RUNNER_CACHE_ROOT:-}"
 slot="${CI_CACHE_SLOT:-}"
+token="${CI_CACHE_CLAIM_TOKEN:-}"
 max_gb="${CI_CACHE_MAX_GB:-30}"
 released=0
 
 release_claim_on_exit() {
   if [ "${released}" -eq 0 ] && [ -n "${cache_root}" ] && [ -n "${slot}" ]; then
-    release_target_slot "${cache_root}" "${slot}" || true
+    release_target_slot_unlocked "${cache_root}" "${slot}" "${token}" || true
   fi
 }
 
@@ -31,7 +32,7 @@ fi
 trap 'kill_cleanup_children; release_setup_lock_fds; release_claim_on_exit' EXIT
 trap 'kill_cleanup_children; release_setup_lock_fds; release_claim_on_exit; exit 1' INT TERM
 lock_cache_root "${cache_root}"
-release_target_slot "${cache_root}" "${slot}"
+release_target_slot "${cache_root}" "${slot}" "${token}"
 released=1
 maintain_local_cache "${cache_root}" "${max_gb}"
 echo "release-cache: released slot=${slot:-none} cache_root=${cache_root}"

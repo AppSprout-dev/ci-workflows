@@ -7,6 +7,7 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 $cacheRoot = $env:CI_RUNNER_CACHE_ROOT
 $slot = $env:CI_CACHE_SLOT
+$token = [string]$env:CI_CACHE_CLAIM_TOKEN
 $maxGb = 30
 if (-not [string]::IsNullOrWhiteSpace($env:CI_CACHE_MAX_GB)) {
     $parsed = 0
@@ -32,12 +33,12 @@ if ($slot -eq 'fork' -or $normalized -like '*/untrusted/*') {
 $lock = $null
 try {
     $lock = Enter-CacheLock -CacheRoot $cacheRoot
-    Release-TargetSlot -CacheRoot $cacheRoot -Slot $slot
+    Release-TargetSlot -CacheRoot $cacheRoot -Slot $slot -Token $token
     Maintain-LocalCache -CacheRoot $cacheRoot -MaxGb $maxGb
     Write-Output ("release-cache: released slot={0} cache_root={1}" -f $(if ($slot) { $slot } else { 'none' }), $cacheRoot)
 } catch {
     try {
-        Release-TargetSlot -CacheRoot $cacheRoot -Slot $slot
+        Release-TargetSlotUnlocked -CacheRoot $cacheRoot -Slot $slot -Token $token
     } catch {
     }
     throw

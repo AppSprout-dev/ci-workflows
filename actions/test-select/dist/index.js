@@ -10,7 +10,7 @@
 const fs = __nccwpck_require__(24);
 const path = __nccwpck_require__(760);
 const core = __nccwpck_require__(536);
-const { errorMessage } = __nccwpck_require__(357);
+const { errorMessage, isInputError } = __nccwpck_require__(357);
 const { parseBoolean, parseEnum, parseTestSelect } = __nccwpck_require__(844);
 const { loadConfig, buildMap, readMap, writeMap, selectTests } = __nccwpck_require__(219);
 const { scoreWouldHaveMissed } = __nccwpck_require__(670);
@@ -72,7 +72,20 @@ async function scoreReport() {
 
 async function run() {
   const phase = parseEnum(core.getInput("phase"), "phase", ["select", "score"], "select");
-  parseTestSelect(core.getInput("select-mode") || "enforce");
+  const selectMode = parseTestSelect(core.getInput("select-mode") || "report");
+  if (selectMode === "off") {
+    const reason = "test-select is off";
+    const offPath = path.resolve(core.getInput("working-directory") || ".", core.getInput("output-path") || "test-select.json");
+    const off = { mode: "full", reason, selected: [], fail_closed: false, select_mode: "off", ran: "full" };
+    fs.writeFileSync(offPath, `${JSON.stringify(off, null, 2)}\n`);
+    core.setOutput("mode", "full");
+    core.setOutput("reason", reason);
+    core.setOutput("args", "");
+    core.setOutput("selected", "[]");
+    core.setOutput("run-mode", "full");
+    core.info(`test-select: full; ${reason}`);
+    return;
+  }
   if (phase === "score") {
     await scoreReport();
     return;
@@ -86,7 +99,6 @@ async function run() {
   const eventName = core.getInput("event-name") || process.env.GITHUB_EVENT_NAME || "";
   const ref = core.getInput("ref") || process.env.GITHUB_REF || "";
   const integrationBranch = core.getInput("integration-branch") || "main";
-  const selectMode = parseTestSelect(core.getInput("select-mode") || "enforce");
   const decision = selectTests({
     workdir,
     config,
@@ -115,7 +127,7 @@ async function run() {
     event: eventName,
     map_path: mapPath,
     language: config.language,
-    select_mode: selectMode === "off" ? "enforce" : selectMode,
+    select_mode: selectMode,
     ran: runMode,
   };
   fs.writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
@@ -146,7 +158,7 @@ if (require.main === require.cache[eval('__filename')]) {
     core.setOutput("reason", `selector error: ${errorMessage(err)}`);
     core.setOutput("args", "");
     core.setOutput("run-mode", "full");
-    if (/must be /.test(errorMessage(err))) {
+    if (isInputError(err)) {
       core.setFailed(errorMessage(err));
     }
     core.info(`test-select: full; selector error: ${errorMessage(err)}`);
@@ -185,6 +197,17 @@ function getInput(name, options = {}) {
     throw new Error(`Input required and not supplied: ${name}`);
   }
   return text;
+}
+
+/**
+ * The input exactly as given, for checks that must match raw `if:` comparisons.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+function getRawInput(name) {
+  const value = process.env[inputName(name)];
+  return value == null ? "" : String(value);
 }
 
 /**
@@ -298,7 +321,7 @@ const summary = {
   },
 };
 
-module.exports = { getInput, setOutput, setFailed, info, error, saveState, getState, summary };
+module.exports = { getInput, getRawInput, setOutput, setFailed, info, error, saveState, getState, summary };
 
 
 /***/ },
@@ -893,7 +916,24 @@ function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
 
-module.exports = { errorMessage };
+/** An invalid input or config value. Actions fail on these instead of falling back. */
+class InputError extends Error {
+  /** @param {string} message */
+  constructor(message) {
+    super(message);
+    this.name = "InputError";
+  }
+}
+
+/**
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isInputError(err) {
+  return err instanceof InputError;
+}
+
+module.exports = { errorMessage, InputError, isInputError };
 
 
 /***/ },
@@ -2397,7 +2437,7 @@ module.exports = {
 
 
 
-const { errorMessage } = __nccwpck_require__(357);
+const { errorMessage, InputError } = __nccwpck_require__(357);
 
 const TRUE_ALIASES = ["1", "true", "yes", "on"];
 const FALSE_ALIASES = ["0", "false", "no", "off"];
@@ -2424,7 +2464,7 @@ function parseBoolean(raw, name, options) {
   const text = original.trim().toLowerCase();
   if (!text) {
     if (opts.required) {
-      throw new Error(`${name} is required and must be true or false`);
+      throw new InputError(`${name} is required and must be true or false`);
     }
     return Boolean(opts.defaultValue);
   }
@@ -2434,7 +2474,7 @@ function parseBoolean(raw, name, options) {
   if (FALSE_ALIASES.includes(text)) {
     return false;
   }
-  throw new Error(
+  throw new InputError(
     `${name} must be true or false (aliases 1/yes/on and 0/no/off); got ${JSON.stringify(original)}`,
   );
 }
@@ -2452,7 +2492,7 @@ function parseEnum(raw, name, allowed, fallback) {
     return fallback;
   }
   if (!allowed.includes(text)) {
-    throw new Error(`${name} must be ${allowed.join(", ")}; got ${JSON.stringify(raw)}`);
+    throw new InputError(`${name} must be ${allowed.join(", ")}; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -2467,7 +2507,7 @@ function parseShell(raw, name) {
   const text = textOf(raw).trim();
   const value = text || "bash";
   if (!KNOWN_SHELLS.includes(value)) {
-    throw new Error(`${label} must be bash or pwsh; got ${JSON.stringify(textOf(raw))}`);
+    throw new InputError(`${label} must be bash or pwsh; got ${JSON.stringify(textOf(raw))}`);
   }
   return value;
 }
@@ -2489,15 +2529,15 @@ function parseToolchains(raw, name) {
   const out = [];
   for (const item of items) {
     if (!item) {
-      throw new Error(`${label} contains an empty name`);
+      throw new InputError(`${label} contains an empty name`);
     }
     if (!KNOWN_TOOLCHAINS.includes(item)) {
-      throw new Error(
+      throw new InputError(
         `${label} contains unknown name ${JSON.stringify(item)}; allowed: ${KNOWN_TOOLCHAINS.join(",")}`,
       );
     }
     if (seen.has(item)) {
-      throw new Error(`${label} repeats ${JSON.stringify(item)}`);
+      throw new InputError(`${label} repeats ${JSON.stringify(item)}`);
     }
     seen.add(item);
     out.push(item);
@@ -2520,14 +2560,14 @@ function parseRunsOn(raw, name) {
   try {
     parsed = JSON.parse(text);
   } catch (err) {
-    throw new Error(`${label} must be a JSON array of runner labels: ${errorMessage(err)}`);
+    throw new InputError(`${label} must be a JSON array of runner labels: ${errorMessage(err)}`);
   }
   if (!Array.isArray(parsed) || parsed.length === 0) {
-    throw new Error(`${label} must be a non-empty JSON array of runner labels`);
+    throw new InputError(`${label} must be a non-empty JSON array of runner labels`);
   }
   for (const item of parsed) {
     if (typeof item !== "string" || !item.trim()) {
-      throw new Error(`${label} must be a non-empty JSON array of non-empty strings`);
+      throw new InputError(`${label} must be a non-empty JSON array of non-empty strings`);
     }
   }
   return parsed.map((item) => String(item).trim());
@@ -2565,7 +2605,7 @@ function parseTrueFalse(raw, name) {
   if (text === "true") {
     return true;
   }
-  throw new Error(`${name} must be true or false; got ${JSON.stringify(original)}`);
+  throw new InputError(`${name} must be true or false; got ${JSON.stringify(original)}`);
 }
 
 /**
@@ -2578,12 +2618,12 @@ function parseNonNegativeInt(raw, name, defaultValue) {
   const original = textOf(raw).trim();
   if (!original) {
     if (defaultValue == null) {
-      throw new Error(`${name} is required and must be an integer >= 0`);
+      throw new InputError(`${name} is required and must be an integer >= 0`);
     }
     return defaultValue;
   }
   if (!/^[0-9]+$/.test(original)) {
-    throw new Error(`${name} must be an integer >= 0; got ${JSON.stringify(textOf(raw))}`);
+    throw new InputError(`${name} must be an integer >= 0; got ${JSON.stringify(textOf(raw))}`);
   }
   return Number(original);
 }
@@ -2597,7 +2637,7 @@ function parseNonNegativeInt(raw, name, defaultValue) {
 function parsePositiveInt(raw, name, defaultValue) {
   const value = parseNonNegativeInt(raw, name, defaultValue);
   if (value < 1) {
-    throw new Error(`${name} must be an integer >= 1; got ${JSON.stringify(textOf(raw))}`);
+    throw new InputError(`${name} must be an integer >= 1; got ${JSON.stringify(textOf(raw))}`);
   }
   return value;
 }
@@ -2656,7 +2696,7 @@ function validateProvided(inputs) {
 function parseStaticCheck(raw) {
   const text = textOf(raw).trim() || "off";
   if (text !== "off" && text !== "enforce" && text !== "report") {
-    throw new Error(`static-check must be off, enforce, or report; got ${JSON.stringify(raw)}`);
+    throw new InputError(`static-check must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -2668,7 +2708,7 @@ function parseStaticCheck(raw) {
 function parseZeroWorkGuard(raw) {
   const text = textOf(raw).trim() || "off";
   if (text !== "off" && text !== "enforce" && text !== "report") {
-    throw new Error(`zero-work-guard must be off, enforce, or report; got ${JSON.stringify(raw)}`);
+    throw new InputError(`zero-work-guard must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -2680,7 +2720,7 @@ function parseZeroWorkGuard(raw) {
 function parseTestSelect(raw) {
   const text = textOf(raw).trim() || "off";
   if (text !== "off" && text !== "enforce" && text !== "report") {
-    throw new Error(`test-select must be off, enforce, or report; got ${JSON.stringify(raw)}`);
+    throw new InputError(`test-select must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -2692,7 +2732,7 @@ function parseTestSelect(raw) {
 function parseResultReuse(raw) {
   const text = textOf(raw).trim() || "off";
   if (text !== "off" && text !== "enforce" && text !== "report") {
-    throw new Error(`result-reuse must be off, enforce, or report; got ${JSON.stringify(raw)}`);
+    throw new InputError(`result-reuse must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -2708,12 +2748,34 @@ function parseMaxWorkers(raw) {
     return "";
   }
   if (!/^[1-9][0-9]*$/.test(text)) {
-    throw new Error(`max-workers must be empty or an integer >= 1; got ${JSON.stringify(raw)}`);
+    throw new InputError(`max-workers must be empty or an integer >= 1; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
 
+/**
+ * Workflow `if:` expressions compare raw input values, so a value that only
+ * validates after trimming would select no step at all.
+ *
+ * @param {unknown} raw
+ * @param {string} name
+ * @param {(raw: unknown) => string} parse
+ * @param {{ allowEmpty?: boolean }} [options]
+ * @returns {string}
+ */
+function parseCanonical(raw, name, parse, options) {
+  const text = textOf(raw);
+  const value = parse(text);
+  if (text === value || (text === "" && options && options.allowEmpty)) {
+    return value;
+  }
+  throw new InputError(
+    `${name} must be written exactly as ${JSON.stringify(value)} with no surrounding whitespace; got ${JSON.stringify(text)}`,
+  );
+}
+
 module.exports = {
+  parseCanonical,
   TRUE_ALIASES,
   FALSE_ALIASES,
   KNOWN_TOOLCHAINS,

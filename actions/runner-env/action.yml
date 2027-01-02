@@ -79,6 +79,8 @@ outputs:
     description: true when the caller should restore actions/cache.
   cache_slot:
     description: Claimed cargo target slot, or empty on GitHub-hosted no-op and fork scratch.
+  cache_claim_token:
+    description: Owner token for the claimed slot. Release ignores a claim with a different token.
   rust_ready:
     description: true when the requested Rust toolchain is usable.
   python_ready:

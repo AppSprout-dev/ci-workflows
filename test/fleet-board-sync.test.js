@@ -167,6 +167,7 @@ function createWorld(overrides = {}) {
                 return {
                   name: optionName,
                   optionId: selected ? selected.id : null,
+                  updatedAt: overrides.updatedAt,
                   field: { id: field ? field.id : "", name: fieldName },
                 };
               }),
@@ -177,6 +178,9 @@ function createWorld(overrides = {}) {
         repository: {
           issueOrPullRequest: {
             id: world.contentId,
+            timelineItems: {
+              nodes: (overrides.removed || []).map(([name, createdAt]) => ({ createdAt, label: { name } })),
+            },
             labels: {
               pageInfo: { hasNextPage: world.labelsHasNextPage },
               nodes: world.labels.map((name) => ({ name })),
@@ -599,6 +603,39 @@ describe("fleet-board-sync", () => {
       assert.equal(world.values.Owner, "Review");
       assertNoStatusMutation(world);
     }
+  });
+
+  it("reconciles a stale Yes and Owner left by a cancelled unlabeled run", async () => {
+    const world = createWorld({
+      labels: ["bug"],
+      onProject: true,
+      values: { "Needs Human": "Yes", Owner: "OwnerA", Workstream: "StreamA" },
+      updatedAt: "2027-01-01T10:00:00Z",
+      removed: [["hold", "2027-01-01T11:00:00Z"], ["owner:ownera", "2027-01-01T11:00:00Z"]],
+    });
+    await sync(world, { eventAction: "labeled", removedLabel: "bug" });
+    assert.equal(world.values["Needs Human"], "No");
+    assert.equal(world.values.Owner, undefined);
+  });
+
+  it("keeps values set on the board after a removal or that differ from the removed owner", async () => {
+    const later = createWorld({
+      onProject: true,
+      values: { "Needs Human": "Yes", Owner: "OwnerA", Workstream: "StreamA" },
+      updatedAt: "2027-01-01T12:00:00Z",
+      removed: [["hold", "2027-01-01T11:00:00Z"], ["owner:ownera", "2027-01-01T11:00:00Z"]],
+    });
+    await sync(later, { eventAction: "reopened" });
+    assert.equal(later.values["Needs Human"], "Yes");
+    assert.equal(later.values.Owner, "OwnerA");
+    const other = createWorld({
+      onProject: true,
+      values: { Owner: "Review", Workstream: "StreamA" },
+      updatedAt: "2027-01-01T10:00:00Z",
+      removed: [["owner:ownera", "2027-01-01T11:00:00Z"]],
+    });
+    await sync(other, { eventAction: "reopened" });
+    assert.equal(other.values.Owner, "Review");
   });
 
   it("sets Needs Human No when an unlabeled event removes a trigger label", async () => {

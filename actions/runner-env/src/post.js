@@ -41,6 +41,9 @@ function runRelease() {
     ...process.env,
     CI_RUNNER_CACHE_ROOT: cacheRoot,
     CI_CACHE_SLOT: slot,
+    CI_CACHE_CLAIM_TOKEN: core.getState("cache_slot")
+      ? core.getState("cache_claim_token")
+      : process.env.CI_CACHE_CLAIM_TOKEN || "",
     CI_CACHE_MAX_GB: maxGb,
   };
   /** @type {{ command: string, args: string[] }} */

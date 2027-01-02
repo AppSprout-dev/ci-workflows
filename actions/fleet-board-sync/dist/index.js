@@ -232,6 +232,17 @@ function getInput(name, options = {}) {
 }
 
 /**
+ * The input exactly as given, for checks that must match raw `if:` comparisons.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+function getRawInput(name) {
+  const value = process.env[inputName(name)];
+  return value == null ? "" : String(value);
+}
+
+/**
  * @param {string} envName
  * @param {string} line
  */
@@ -342,7 +353,7 @@ const summary = {
   },
 };
 
-module.exports = { getInput, setOutput, setFailed, info, error, saveState, getState, summary };
+module.exports = { getInput, getRawInput, setOutput, setFailed, info, error, saveState, getState, summary };
 
 
 /***/ },
@@ -360,7 +371,24 @@ function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
 
-module.exports = { errorMessage };
+/** An invalid input or config value. Actions fail on these instead of falling back. */
+class InputError extends Error {
+  /** @param {string} message */
+  constructor(message) {
+    super(message);
+    this.name = "InputError";
+  }
+}
+
+/**
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isInputError(err) {
+  return err instanceof InputError;
+}
+
+module.exports = { errorMessage, InputError, isInputError };
 
 
 /***/ },
@@ -405,6 +433,14 @@ const CONTENT_FIELDS = `
           pageInfo { hasNextPage }
           nodes { name }
         }
+        timelineItems(last: 100, itemTypes: [UNLABELED_EVENT]) {
+          nodes {
+            ... on UnlabeledEvent {
+              createdAt
+              label { name }
+            }
+          }
+        }
         projectItems(first: 30) {
           pageInfo { hasNextPage }
           nodes {
@@ -416,6 +452,7 @@ const CONTENT_FIELDS = `
                 ... on ProjectV2ItemFieldSingleSelectValue {
                   name
                   optionId
+                  updatedAt
                   field { ... on ProjectV2FieldCommon { id name } }
                 }
               }
@@ -482,9 +519,10 @@ mutation($fieldId: ID!, $options: [ProjectV2SingleSelectFieldOptionInput!]!) {
 /**
  * @typedef {{ id: string, name: string, color?: string, description?: string }} SelectOption
  * @typedef {{ id: string, name: string, options: SelectOption[] }} SelectField
- * @typedef {{ fieldId: string, fieldName: string, optionId: string | null, optionName: string | null }} FieldValue
+ * @typedef {{ fieldId: string, fieldName: string, optionId: string | null, optionName: string | null, updatedAt?: number }} FieldValue
  * @typedef {{ id: string, projectId: string, values: Record<string, FieldValue> }} ProjectItem
- * @typedef {{ id: string, labels: string[], items: ProjectItem[] }} ContentNode
+ * @typedef {{ label: string, at: number }} LabelRemoval
+ * @typedef {{ id: string, labels: string[], items: ProjectItem[], removals: LabelRemoval[] }} ContentNode
  * @typedef {{
  *   organization: string,
  *   projectNumber: number,
@@ -1004,6 +1042,7 @@ function contentFromNode(node) {
         fieldName,
         optionId: value.optionId == null ? null : textOf(value.optionId),
         optionName: value.name == null ? null : textOf(value.name),
+        updatedAt: Date.parse(textOf(value.updatedAt)),
       };
     }
     items.push({
@@ -1012,7 +1051,16 @@ function contentFromNode(node) {
       values,
     });
   }
-  return { id: textOf(node.id), labels, items };
+  /** @type {LabelRemoval[]} */
+  const removals = [];
+  for (const event of ((node.timelineItems || {}).nodes) || []) {
+    const label = textOf(event && event.label && event.label.name);
+    const at = Date.parse(textOf(event && event.createdAt));
+    if (label && Number.isFinite(at)) {
+      removals.push({ label, at });
+    }
+  }
+  return { id: textOf(node.id), labels, items, removals };
 }
 
 /**
@@ -1116,6 +1164,23 @@ function currentValue(item, fieldName) {
     return null;
   }
   return item.values[fieldName] || null;
+}
+
+/**
+ * Labels removed at or after a field value was written. A value in that state
+ * outlived the removal, which happens when the `unlabeled` run was cancelled.
+ * A value written on the board after the removal is newer and is kept.
+ *
+ * @param {FieldValue | null} value
+ * @param {LabelRemoval[]} removals
+ * @returns {string[]}
+ */
+function removalsSince(value, removals) {
+  if (!value || value.updatedAt == null || !Number.isFinite(value.updatedAt)) {
+    return [];
+  }
+  const writtenAt = value.updatedAt;
+  return removals.filter((removal) => removal.at >= writtenAt).map((removal) => removal.label);
 }
 
 /**
@@ -1232,12 +1297,25 @@ async function syncFleetBoard(input) {
   const itemWillExist = Boolean(item) || wantsHuman || autoAddNow;
   const newlyAdded = !item && itemWillExist;
   const unlabeledEvent = eventAction.toLowerCase() === "unlabeled";
+  const humanValue = currentValue(item, needsHumanField.name);
+  const ownerValue = currentValue(item, ownerField.name);
+  const staleHuman =
+    Boolean(humanValue) &&
+    textOf(humanValue && humanValue.optionName).toLowerCase() === config.needsHumanYes.toLowerCase() &&
+    needsHuman(removalsSince(humanValue, content.removals), config.needsHumanLabels);
+  const currentOwner = textOf(ownerValue && ownerValue.optionName).toLowerCase();
+  const staleOwner = ownerSlugs(
+    removalsSince(ownerValue, content.removals),
+    config.ownerLabelPrefix,
+    config.needsHumanLabels,
+  ).some((slug) => ownerDisplayName(slug, config.ownerSlugDisplay).toLowerCase() === currentOwner);
   const removedTrigger =
-    unlabeledEvent && Boolean(removedLabel) && needsHuman([removedLabel], config.needsHumanLabels);
+    (unlabeledEvent && Boolean(removedLabel) && needsHuman([removedLabel], config.needsHumanLabels)) || staleHuman;
   const removedOwner =
-    unlabeledEvent &&
-    Boolean(removedLabel) &&
-    ownerSlugs([removedLabel], config.ownerLabelPrefix, config.needsHumanLabels).length > 0;
+    (unlabeledEvent &&
+      Boolean(removedLabel) &&
+      ownerSlugs([removedLabel], config.ownerLabelPrefix, config.needsHumanLabels).length > 0) ||
+    staleOwner;
   if (itemWillExist) {
     if (wantsHuman) {
       planSelect(needsHumanField, config.needsHumanYes, false);
@@ -1436,7 +1514,7 @@ module.exports = {
 
 
 
-const { errorMessage } = __nccwpck_require__(357);
+const { errorMessage, InputError } = __nccwpck_require__(357);
 
 const TRUE_ALIASES = ["1", "true", "yes", "on"];
 const FALSE_ALIASES = ["0", "false", "no", "off"];
@@ -1463,7 +1541,7 @@ function parseBoolean(raw, name, options) {
   const text = original.trim().toLowerCase();
   if (!text) {
     if (opts.required) {
-      throw new Error(`${name} is required and must be true or false`);
+      throw new InputError(`${name} is required and must be true or false`);
     }
     return Boolean(opts.defaultValue);
   }
@@ -1473,7 +1551,7 @@ function parseBoolean(raw, name, options) {
   if (FALSE_ALIASES.includes(text)) {
     return false;
   }
-  throw new Error(
+  throw new InputError(
     `${name} must be true or false (aliases 1/yes/on and 0/no/off); got ${JSON.stringify(original)}`,
   );
 }
@@ -1491,7 +1569,7 @@ function parseEnum(raw, name, allowed, fallback) {
     return fallback;
   }
   if (!allowed.includes(text)) {
-    throw new Error(`${name} must be ${allowed.join(", ")}; got ${JSON.stringify(raw)}`);
+    throw new InputError(`${name} must be ${allowed.join(", ")}; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -1506,7 +1584,7 @@ function parseShell(raw, name) {
   const text = textOf(raw).trim();
   const value = text || "bash";
   if (!KNOWN_SHELLS.includes(value)) {
-    throw new Error(`${label} must be bash or pwsh; got ${JSON.stringify(textOf(raw))}`);
+    throw new InputError(`${label} must be bash or pwsh; got ${JSON.stringify(textOf(raw))}`);
   }
   return value;
 }
@@ -1528,15 +1606,15 @@ function parseToolchains(raw, name) {
   const out = [];
   for (const item of items) {
     if (!item) {
-      throw new Error(`${label} contains an empty name`);
+      throw new InputError(`${label} contains an empty name`);
     }
     if (!KNOWN_TOOLCHAINS.includes(item)) {
-      throw new Error(
+      throw new InputError(
         `${label} contains unknown name ${JSON.stringify(item)}; allowed: ${KNOWN_TOOLCHAINS.join(",")}`,
       );
     }
     if (seen.has(item)) {
-      throw new Error(`${label} repeats ${JSON.stringify(item)}`);
+      throw new InputError(`${label} repeats ${JSON.stringify(item)}`);
     }
     seen.add(item);
     out.push(item);
@@ -1559,14 +1637,14 @@ function parseRunsOn(raw, name) {
   try {
     parsed = JSON.parse(text);
   } catch (err) {
-    throw new Error(`${label} must be a JSON array of runner labels: ${errorMessage(err)}`);
+    throw new InputError(`${label} must be a JSON array of runner labels: ${errorMessage(err)}`);
   }
   if (!Array.isArray(parsed) || parsed.length === 0) {
-    throw new Error(`${label} must be a non-empty JSON array of runner labels`);
+    throw new InputError(`${label} must be a non-empty JSON array of runner labels`);
   }
   for (const item of parsed) {
     if (typeof item !== "string" || !item.trim()) {
-      throw new Error(`${label} must be a non-empty JSON array of non-empty strings`);
+      throw new InputError(`${label} must be a non-empty JSON array of non-empty strings`);
     }
   }
   return parsed.map((item) => String(item).trim());
@@ -1604,7 +1682,7 @@ function parseTrueFalse(raw, name) {
   if (text === "true") {
     return true;
   }
-  throw new Error(`${name} must be true or false; got ${JSON.stringify(original)}`);
+  throw new InputError(`${name} must be true or false; got ${JSON.stringify(original)}`);
 }
 
 /**
@@ -1617,12 +1695,12 @@ function parseNonNegativeInt(raw, name, defaultValue) {
   const original = textOf(raw).trim();
   if (!original) {
     if (defaultValue == null) {
-      throw new Error(`${name} is required and must be an integer >= 0`);
+      throw new InputError(`${name} is required and must be an integer >= 0`);
     }
     return defaultValue;
   }
   if (!/^[0-9]+$/.test(original)) {
-    throw new Error(`${name} must be an integer >= 0; got ${JSON.stringify(textOf(raw))}`);
+    throw new InputError(`${name} must be an integer >= 0; got ${JSON.stringify(textOf(raw))}`);
   }
   return Number(original);
 }
@@ -1636,7 +1714,7 @@ function parseNonNegativeInt(raw, name, defaultValue) {
 function parsePositiveInt(raw, name, defaultValue) {
   const value = parseNonNegativeInt(raw, name, defaultValue);
   if (value < 1) {
-    throw new Error(`${name} must be an integer >= 1; got ${JSON.stringify(textOf(raw))}`);
+    throw new InputError(`${name} must be an integer >= 1; got ${JSON.stringify(textOf(raw))}`);
   }
   return value;
 }
@@ -1695,7 +1773,7 @@ function validateProvided(inputs) {
 function parseStaticCheck(raw) {
   const text = textOf(raw).trim() || "off";
   if (text !== "off" && text !== "enforce" && text !== "report") {
-    throw new Error(`static-check must be off, enforce, or report; got ${JSON.stringify(raw)}`);
+    throw new InputError(`static-check must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -1707,7 +1785,7 @@ function parseStaticCheck(raw) {
 function parseZeroWorkGuard(raw) {
   const text = textOf(raw).trim() || "off";
   if (text !== "off" && text !== "enforce" && text !== "report") {
-    throw new Error(`zero-work-guard must be off, enforce, or report; got ${JSON.stringify(raw)}`);
+    throw new InputError(`zero-work-guard must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -1719,7 +1797,7 @@ function parseZeroWorkGuard(raw) {
 function parseTestSelect(raw) {
   const text = textOf(raw).trim() || "off";
   if (text !== "off" && text !== "enforce" && text !== "report") {
-    throw new Error(`test-select must be off, enforce, or report; got ${JSON.stringify(raw)}`);
+    throw new InputError(`test-select must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -1731,7 +1809,7 @@ function parseTestSelect(raw) {
 function parseResultReuse(raw) {
   const text = textOf(raw).trim() || "off";
   if (text !== "off" && text !== "enforce" && text !== "report") {
-    throw new Error(`result-reuse must be off, enforce, or report; got ${JSON.stringify(raw)}`);
+    throw new InputError(`result-reuse must be off, enforce, or report; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
@@ -1747,12 +1825,34 @@ function parseMaxWorkers(raw) {
     return "";
   }
   if (!/^[1-9][0-9]*$/.test(text)) {
-    throw new Error(`max-workers must be empty or an integer >= 1; got ${JSON.stringify(raw)}`);
+    throw new InputError(`max-workers must be empty or an integer >= 1; got ${JSON.stringify(raw)}`);
   }
   return text;
 }
 
+/**
+ * Workflow `if:` expressions compare raw input values, so a value that only
+ * validates after trimming would select no step at all.
+ *
+ * @param {unknown} raw
+ * @param {string} name
+ * @param {(raw: unknown) => string} parse
+ * @param {{ allowEmpty?: boolean }} [options]
+ * @returns {string}
+ */
+function parseCanonical(raw, name, parse, options) {
+  const text = textOf(raw);
+  const value = parse(text);
+  if (text === value || (text === "" && options && options.allowEmpty)) {
+    return value;
+  }
+  throw new InputError(
+    `${name} must be written exactly as ${JSON.stringify(value)} with no surrounding whitespace; got ${JSON.stringify(text)}`,
+  );
+}
+
 module.exports = {
+  parseCanonical,
   TRUE_ALIASES,
   FALSE_ALIASES,
   KNOWN_TOOLCHAINS,

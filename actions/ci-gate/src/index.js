@@ -292,6 +292,22 @@ function evaluateFastGate(needs, commands) {
     }
   }
 
+  const known = new Set([...ALWAYS_REQUIRED, ...HEAVY_JOBS, "test-after-build"]);
+  for (const job of Object.keys(needs || {})) {
+    if (known.has(job)) {
+      continue;
+    }
+    const result = jobResult(needs, job);
+    add(
+      job,
+      result,
+      result === "success",
+      result === "success"
+        ? "succeeded (job outside the fast-gate contract)"
+        : `job outside the fast-gate contract must succeed; result is ${result || "missing"}. Use required-jobs to choose which jobs gate`,
+    );
+  }
+
   return { ok: !failed, rows, runHeavy, docsOnly, mode: "fast-gate" };
 }
 

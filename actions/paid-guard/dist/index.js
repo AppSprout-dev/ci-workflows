@@ -69,6 +69,17 @@ function getInput(name, options = {}) {
 }
 
 /**
+ * The input exactly as given, for checks that must match raw `if:` comparisons.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+function getRawInput(name) {
+  const value = process.env[inputName(name)];
+  return value == null ? "" : String(value);
+}
+
+/**
  * @param {string} envName
  * @param {string} line
  */
@@ -179,7 +190,7 @@ const summary = {
   },
 };
 
-module.exports = { getInput, setOutput, setFailed, info, error, saveState, getState, summary };
+module.exports = { getInput, getRawInput, setOutput, setFailed, info, error, saveState, getState, summary };
 
 
 /***/ },
@@ -197,7 +208,24 @@ function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
 
-module.exports = { errorMessage };
+/** An invalid input or config value. Actions fail on these instead of falling back. */
+class InputError extends Error {
+  /** @param {string} message */
+  constructor(message) {
+    super(message);
+    this.name = "InputError";
+  }
+}
+
+/**
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isInputError(err) {
+  return err instanceof InputError;
+}
+
+module.exports = { errorMessage, InputError, isInputError };
 
 
 /***/ },

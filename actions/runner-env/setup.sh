@@ -190,6 +190,9 @@ fork_scratch=""
 cache_slot=""
 if is_fork_pr; then
   fork_scratch="${cache_root}/untrusted/${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-job}"
+  if [ -e "${fork_scratch}" ]; then
+    fork_scratch="${fork_scratch}-$(new_claim_token | cut -c1-12)"
+  fi
   mkdir -p "${fork_scratch}"
   write_scratch_owner "${fork_scratch}"
   printf 'runner-env: fork pull request uses scratch cache %s and does not write the trusted runner cache\n' "${fork_scratch}"
@@ -307,6 +310,12 @@ append_env CI_CACHE_ROOT "${exported_cache_base}"
 append_env CI_RUNNER_KEY "${runner_key}"
 append_env CI_RUNNER_CACHE_ROOT "${exported_cache_root}"
 append_env CI_CACHE_SLOT "${cache_slot}"
+claim_token=""
+if [ -z "${fork_scratch}" ]; then
+  claim_token="$(claim_token_for_slot "${cache_root}" "${cache_slot}")"
+fi
+append_env CI_CACHE_CLAIM_TOKEN "${claim_token}"
+write_output cache_claim_token "${claim_token}"
 append_env CI_CACHE_MAX_GB "${cache_max_gb}"
 append_env CI_LOCAL_CACHE "true"
 write_output cache_root "${exported_cache_root}"

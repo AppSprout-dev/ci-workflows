@@ -313,11 +313,51 @@ function Stop-CacheCleanupChildren {
 function Get-ProcessStartId {
     param([int]$ProcessId)
     try {
+        $statPath = "/proc/{0}/stat" -f $ProcessId
+        if ((Test-CacheUnix) -and (Test-Path -LiteralPath $statPath)) {
+            # .NET start times jitter between processes on Linux; use /proc.
+            $stat = [IO.File]::ReadAllText($statPath)
+            $fields = $stat.Substring($stat.LastIndexOf(')') + 2).Split(' ')
+            return [string]$fields[19]
+        }
         $proc = Get-Process -Id $ProcessId -ErrorAction Stop
         return $proc.StartTime.ToUniversalTime().Ticks.ToString()
     } catch {
         return ''
     }
+}
+
+function Read-ClaimFile {
+    param([string]$Path)
+    try {
+        if (-not [IO.File]::Exists($Path)) { return '' }
+        return ([IO.File]::ReadAllText($Path)).Trim()
+    } catch {
+        return ''
+    }
+}
+
+function Write-ClaimFile {
+    param([string]$Path, [string]$Value)
+    [IO.File]::WriteAllText($Path, $Value)
+}
+
+function Get-CacheBootId {
+    # Windows start times are absolute, so only /proc ticks need a boot id.
+    if (Test-CacheUnix) { return (Read-ClaimFile '/proc/sys/kernel/random/boot_id') }
+    return ''
+}
+
+function Test-ClaimSameBoot {
+    param([string]$Claim)
+    $recorded = Read-ClaimFile (Join-Path $Claim 'boot')
+    if (-not $recorded) { return $true }
+    $current = Get-CacheBootId
+    return ((-not $current) -or ($recorded -eq $current))
+}
+
+function New-ClaimToken {
+    return [Guid]::NewGuid().ToString('N')
 }
 
 function Get-UnixParentPid {
@@ -430,7 +470,7 @@ function Get-LegacyRunWorkerState {
 function Start-ClaimHolder {
     param([string]$Claim)
     $escaped = $Claim.Replace("'", "''")
-    $command = "while (Test-Path -LiteralPath '$escaped') { Start-Sleep -Milliseconds 200 }"
+    $command = "`$deadline = (Get-Date).AddDays(1); while ((Test-Path -LiteralPath '$escaped') -and ((Get-Date) -lt `$deadline)) { Start-Sleep -Milliseconds 200 }"
     $exe = 'pwsh'
     try {
         $null = Get-Command pwsh -ErrorAction Stop
@@ -439,6 +479,7 @@ function Start-ClaimHolder {
     }
     $started = Start-Process -FilePath $exe -ArgumentList @('-NoProfile', '-Command', $command) -PassThru
     Set-Content -LiteralPath (Join-Path $Claim 'holder') -Value ([string]$started.Id) -Encoding ascii
+    Write-ClaimFile (Join-Path $Claim 'holder-start') (Get-ProcessStartId -ProcessId $started.Id)
     return [int]$started.Id
 }
 
@@ -464,24 +505,44 @@ function Get-ClaimOwnerLine {
     if ([string]::IsNullOrWhiteSpace($start)) { $start = '0' }
     $run = if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'local' }
     $job = if ($env:GITHUB_JOB) { $env:GITHUB_JOB } else { 'job' }
+    $boot = Get-CacheBootId
+    if ($boot -and -not [string]::IsNullOrWhiteSpace($Claim) -and (Test-Path -LiteralPath $Claim)) {
+        Write-ClaimFile (Join-Path $Claim 'boot') $boot
+    }
     return ("{0} {1} {2} {3} {4}" -f $run, $job, $now, $ownerPid, $start)
+}
+
+function Write-Claim {
+    param([string]$Claim, [string]$Token = '')
+    if (-not $Token) { $Token = New-ClaimToken }
+    Write-ClaimFile (Join-Path $Claim 'token') $Token
+    Set-Content -LiteralPath (Join-Path $Claim 'owner') -Value (Get-ClaimOwnerLine -Claim $Claim) -Encoding ascii
 }
 
 function Test-OwnerLive {
     param([string]$OwnerFile)
     if (-not (Test-Path -LiteralPath $OwnerFile)) { return $false }
-    $parts = (Get-Content -LiteralPath $OwnerFile -Raw).Trim().Split(' ')
+    $claimDir = Split-Path -Parent $OwnerFile
+    if (-not (Test-ClaimSameBoot -Claim $claimDir)) { return $false }
+    $token = Read-ClaimFile (Join-Path $claimDir 'token')
+    if ($token -and [IO.File]::Exists((Join-Path $claimDir ("released-{0}" -f $token)))) { return $false }
+    $text = Read-ClaimFile $OwnerFile
+    if (-not $text) { return $false }
+    $parts = $text.Split(' ')
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     if ($parts.Length -ge 4) {
         $ownerPid = 0
         [void][int]::TryParse($parts[3], [ref]$ownerPid)
         if ($ownerPid -gt 0) {
             try {
-                $proc = Get-Process -Id $ownerPid -ErrorAction Stop
-                if ($parts.Length -ge 5 -and $parts[4] -ne '0') {
-                    $start = $proc.StartTime.ToUniversalTime().Ticks.ToString()
-                    if ($start -ne $parts[4]) { return $false }
+                $null = Get-Process -Id $ownerPid -ErrorAction Stop
+                $start = Get-ProcessStartId -ProcessId $ownerPid
+                if ($parts.Length -ge 5 -and $parts[4] -ne '0' -and $start) {
+                    return ($start -eq $parts[4])
                 }
+                # Without a start time the pid may be reused, so bound the claim's age.
+                $claimedAt = [int64]0
+                if ([int64]::TryParse($parts[2], [ref]$claimedAt) -and ($now - $claimedAt) -gt 86400) { return $false }
                 return $true
             } catch {
                 return $false
@@ -568,14 +629,14 @@ function Claim-TargetSlot {
         $claim = Join-Path $claims ("slot-{0}" -f $i)
         try {
             New-Item -ItemType Directory -Path $claim -ErrorAction Stop | Out-Null
-            Set-Content -LiteralPath (Join-Path $claim 'owner') -Value (Get-ClaimOwnerLine -Claim $claim) -Encoding ascii
+            Write-Claim -Claim $claim
             return [string]$i
         } catch {
             if ((Test-Path -LiteralPath $claim) -and -not (Test-OwnerLive -OwnerFile (Join-Path $claim 'owner'))) {
                 Remove-Item -LiteralPath $claim -Recurse -Force -ErrorAction SilentlyContinue
                 try {
                     New-Item -ItemType Directory -Path $claim -ErrorAction Stop | Out-Null
-                    Set-Content -LiteralPath (Join-Path $claim 'owner') -Value (Get-ClaimOwnerLine -Claim $claim) -Encoding ascii
+                    Write-Claim -Claim $claim
                     return [string]$i
                 } catch {
                 }
@@ -584,50 +645,112 @@ function Claim-TargetSlot {
     }
     $run = if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'local' }
     $job = if ($env:GITHUB_JOB) { $env:GITHUB_JOB } else { 'job' }
-    $overflow = "overflow-{0}-{1}" -f $run, $job
+    $token = New-ClaimToken
+    $overflow = "overflow-{0}-{1}-{2}" -f $run, $job, $token.Substring(0, 12)
     $overflowClaim = Join-Path $claims $overflow
     if (-not (Test-Path -LiteralPath $overflowClaim)) {
         New-Item -ItemType Directory -Path $overflowClaim | Out-Null
     }
-    Set-Content -LiteralPath (Join-Path $overflowClaim 'owner') -Value (Get-ClaimOwnerLine -Claim $overflowClaim) -Encoding ascii
+    Write-Claim -Claim $overflowClaim -Token $token
     return $overflow
 }
 
+function Get-ClaimDir {
+    param([string]$CacheRoot, [string]$Slot)
+    if ($Slot -match '^[0-3]$') { return (Join-Path $CacheRoot ("target-claims/slot-{0}" -f $Slot)) }
+    if ($Slot -like 'overflow-*' -and $Slot -notmatch '[/\\]|\.\.') { return (Join-Path $CacheRoot ("target-claims/{0}" -f $Slot)) }
+    return ''
+}
+
+function Get-ClaimToken {
+    param([string]$CacheRoot, [string]$Slot)
+    $claim = Get-ClaimDir -CacheRoot $CacheRoot -Slot $Slot
+    if (-not $claim) { return '' }
+    return (Read-ClaimFile (Join-Path $claim 'token'))
+}
+
+function Get-ClaimOwnerField {
+    param([string]$Claim, [int]$Index)
+    $parts = (Read-ClaimFile (Join-Path $Claim 'owner')).Split(' ')
+    if ($parts.Length -gt $Index) { return [string]$parts[$Index] }
+    return ''
+}
+
+# Stop the holder only when pid and start time both match, so a reused pid is
+# never killed. An unverified holder exits by itself once the claim is gone.
 function Stop-ClaimHolder {
     param([string]$Claim)
-    $holderFile = Join-Path $Claim 'holder'
-    if (-not (Test-Path -LiteralPath $holderFile)) { return }
     $ownerPid = 0
-    $text = (Get-Content -LiteralPath $holderFile -Raw).Trim()
+    $text = Read-ClaimFile (Join-Path $Claim 'holder')
     if (-not [int]::TryParse($text, [ref]$ownerPid) -or $ownerPid -le 1) { return }
+    if (-not (Test-ClaimSameBoot -Claim $Claim)) { return }
+    $start = Read-ClaimFile (Join-Path $Claim 'holder-start')
+    if (-not $start -and (Get-ClaimOwnerField -Claim $Claim -Index 3) -eq $text) {
+        $start = Get-ClaimOwnerField -Claim $Claim -Index 4
+    }
+    if (-not $start -or $start -eq '0') { return }
     try {
-        Stop-Process -Id $ownerPid -Force -ErrorAction SilentlyContinue
+        $proc = Get-Process -Id $ownerPid -ErrorAction Stop
+        if ((Get-ProcessStartId -ProcessId $ownerPid) -ne $start) { return }
+        Stop-Process -InputObject $proc -Force -ErrorAction SilentlyContinue
     } catch {
     }
 }
 
+# True when the caller owns the claim. Claims from v0.5 carry a token. Older
+# claims have none and are checked against the caller's Runner.Worker.
+function Test-CallerOwnsClaim {
+    param([string]$Claim, [string]$Token = '')
+    $recorded = Read-ClaimFile (Join-Path $Claim 'token')
+    if ($Token) { return ($Token -ceq $recorded) }
+    $ownerPid = 0
+    [void][int]::TryParse((Get-ClaimOwnerField -Claim $Claim -Index 3), [ref]$ownerPid)
+    $worker = [int](Find-RunnerWorkerAncestor)
+    if ($recorded) { return ($worker -gt 0 -and $worker -eq $ownerPid) }
+    if ($worker -gt 0 -and $ownerPid -gt 0 -and $worker -ne $ownerPid -and (Test-RunnerWorkerProcess -ProcessId $ownerPid)) {
+        return $false
+    }
+    return $true
+}
+
 function Release-TargetSlot {
-    param([string]$CacheRoot, [string]$Slot)
+    param([string]$CacheRoot, [string]$Slot, [string]$Token = '')
     if ([string]::IsNullOrWhiteSpace($CacheRoot) -or [string]::IsNullOrWhiteSpace($Slot)) { return }
-    if ($Slot -match '^[0-3]$') {
-        $claim = Join-Path $CacheRoot ("target-claims/slot-{0}" -f $Slot)
-        if (Test-Path -LiteralPath $claim) {
-            Stop-ClaimHolder -Claim $claim
-            Remove-Item -LiteralPath $claim -Recurse -Force
+    $claim = Get-ClaimDir -CacheRoot $CacheRoot -Slot $Slot
+    if (-not $claim) { return }
+    if (Test-Path -LiteralPath $claim) {
+        if (-not (Test-CallerOwnsClaim -Claim $claim -Token $Token)) {
+            Write-Output ("local-cache: slot={0} is owned by another claim; not released" -f $Slot)
+            return
         }
-        return
+        Stop-ClaimHolder -Claim $claim
     }
     if ($Slot -like 'overflow-*') {
         $dir = Join-Path $CacheRoot ("target-{0}" -f $Slot)
         if (Test-Path -LiteralPath $dir) {
             Remove-Item -LiteralPath $dir -Recurse -Force
         }
-        $claim = Join-Path $CacheRoot ("target-claims/{0}" -f $Slot)
-        if (Test-Path -LiteralPath $claim) {
-            Stop-ClaimHolder -Claim $claim
-            Remove-Item -LiteralPath $claim -Recurse -Force
-        }
     }
+    if (Test-Path -LiteralPath $claim) {
+        Remove-Item -LiteralPath $claim -Recurse -Force
+    }
+}
+
+# Without the setup lock, a tokened claim is only marked released. The marker
+# names this claim's token, so it cannot affect a later owner.
+function Release-TargetSlotUnlocked {
+    param([string]$CacheRoot, [string]$Slot, [string]$Token = '')
+    if ([string]::IsNullOrWhiteSpace($CacheRoot) -or [string]::IsNullOrWhiteSpace($Slot)) { return }
+    $claim = Get-ClaimDir -CacheRoot $CacheRoot -Slot $Slot
+    if (-not $claim -or -not (Test-Path -LiteralPath $claim)) { return }
+    $recorded = Read-ClaimFile (Join-Path $claim 'token')
+    if (-not $recorded) {
+        Release-TargetSlot -CacheRoot $CacheRoot -Slot $Slot -Token $Token
+        return
+    }
+    if (-not (Test-CallerOwnsClaim -Claim $claim -Token $Token)) { return }
+    Write-ClaimFile (Join-Path $claim ("released-{0}" -f $recorded)) ''
+    Stop-ClaimHolder -Claim $claim
 }
 
 function Maintain-LocalCache {

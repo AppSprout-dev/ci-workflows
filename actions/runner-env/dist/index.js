@@ -148,6 +148,7 @@ function runSetup() {
   const maxGb = core.getInput("cache-max-gb") || process.env.INPUT_CACHE_MAX_GB || "30";
   core.saveState("cache_root", cacheRoot);
   core.saveState("cache_slot", slot);
+  core.saveState("cache_claim_token", outputs.cache_claim_token || "");
   core.saveState("cache_max_gb", maxGb);
   core.saveState("isolated", outputs.isolated || "");
   if (result.status !== 0) {
@@ -195,6 +196,17 @@ function getInput(name, options = {}) {
     throw new Error(`Input required and not supplied: ${name}`);
   }
   return text;
+}
+
+/**
+ * The input exactly as given, for checks that must match raw `if:` comparisons.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+function getRawInput(name) {
+  const value = process.env[inputName(name)];
+  return value == null ? "" : String(value);
 }
 
 /**
@@ -308,7 +320,7 @@ const summary = {
   },
 };
 
-module.exports = { getInput, setOutput, setFailed, info, error, saveState, getState, summary };
+module.exports = { getInput, getRawInput, setOutput, setFailed, info, error, saveState, getState, summary };
 
 
 /***/ },
@@ -326,7 +338,24 @@ function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
 
-module.exports = { errorMessage };
+/** An invalid input or config value. Actions fail on these instead of falling back. */
+class InputError extends Error {
+  /** @param {string} message */
+  constructor(message) {
+    super(message);
+    this.name = "InputError";
+  }
+}
+
+/**
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isInputError(err) {
+  return err instanceof InputError;
+}
+
+module.exports = { errorMessage, InputError, isInputError };
 
 
 /***/ },

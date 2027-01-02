@@ -210,6 +210,9 @@ if (Test-ForkPullRequest) {
     $run = if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'local' }
     $job = if ($env:GITHUB_JOB) { $env:GITHUB_JOB } else { 'job' }
     $forkScratch = Join-Path $cacheRoot ("untrusted/{0}-{1}" -f $run, $job)
+    if (Test-Path -LiteralPath $forkScratch) {
+        $forkScratch = "{0}-{1}" -f $forkScratch, (New-ClaimToken).Substring(0, 12)
+    }
     if (-not (Test-Path -LiteralPath $forkScratch)) {
         New-Item -ItemType Directory -Path $forkScratch | Out-Null
     }
@@ -311,6 +314,12 @@ Add-GitHubEnv 'CI_CACHE_ROOT' $exportedCacheBase
 Add-GitHubEnv 'CI_RUNNER_KEY' $runnerKey
 Add-GitHubEnv 'CI_RUNNER_CACHE_ROOT' $exportedCacheRoot
 Add-GitHubEnv 'CI_CACHE_SLOT' $cacheSlot
+$claimToken = ''
+if ([string]::IsNullOrWhiteSpace($forkScratch)) {
+    $claimToken = [string](Get-ClaimToken -CacheRoot $cacheRoot -Slot $cacheSlot)
+}
+Add-GitHubEnv 'CI_CACHE_CLAIM_TOKEN' $claimToken
+Write-ActionOutput 'cache_claim_token' $claimToken
 Add-GitHubEnv 'CI_CACHE_MAX_GB' $cacheMaxGb
 Add-GitHubEnv 'CI_LOCAL_CACHE' 'true'
 Write-ActionOutput 'cache_root' $exportedCacheRoot

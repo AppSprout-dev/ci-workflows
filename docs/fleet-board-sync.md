@@ -53,6 +53,15 @@ Labels only assert. They do not erase a value that was set on the board.
 - `owner:<bot>`: set **Owner** to the matching option when an `owner:` label is present. The label slug is mapped through `owner.slugDisplay` when present, otherwise title-cased, and matched case-insensitively. If no option matches, the action adds the option with `updateProjectV2Field` and keeps every existing option and id. Clear **Owner** only when this event is `unlabeled`, the removed label has the `owner:` prefix, and no `owner:` label remains. Any other event never clears Owner, including when the issue or pull request currently has no `owner:` label. A trigger label is not also treated as an owner slug.
 - **Workstream** comes from the repository name through `workstreamMap` or the caller `workstream-map` input. Missing options are created. Workstream is set only and never cleared. An unmapped repository leaves **Workstream** unchanged.
 
+### Missed removals
+
+GitHub keeps one pending run per concurrency group, so an `unlabeled` run can be cancelled before it starts. Every run therefore also reads the last 100 label removals on the issue or pull request and applies a missed one:
+
+- A Yes written at or before a trigger label was removed becomes No when no trigger label remains.
+- An Owner written at or before the matching `owner:` label was removed is cleared when no `owner:` label remains.
+
+A value written on the board after the removal is newer than that removal and is kept. Reconciliation happens on the next sync event for the same item.
+
 The removed label is read from the event payload (`payload.label.name`). Dry runs can pass `--removed-label` or the `removed-label` input.
 
 Reads skip writes that would not change the current value.

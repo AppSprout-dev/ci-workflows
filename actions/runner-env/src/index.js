@@ -141,6 +141,7 @@ function runSetup() {
   const maxGb = core.getInput("cache-max-gb") || process.env.INPUT_CACHE_MAX_GB || "30";
   core.saveState("cache_root", cacheRoot);
   core.saveState("cache_slot", slot);
+  core.saveState("cache_claim_token", outputs.cache_claim_token || "");
   core.saveState("cache_max_gb", maxGb);
   core.saveState("isolated", outputs.isolated || "");
   if (result.status !== 0) {

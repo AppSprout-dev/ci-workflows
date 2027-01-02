@@ -128,8 +128,8 @@ kill_cleanup_children() {
 }
 
 release_setup_lock_fds() {
-  exec 8>&- 2>/dev/null || true
-  exec 9>&- 2>/dev/null || true
+  { exec 8>&-; } 2>/dev/null || true
+  { exec 9>&-; } 2>/dev/null || true
 }
 
 arm_cache_lock_traps() {
@@ -143,6 +143,33 @@ process_start_id() {
     return 0
   fi
   sed 's/.*) //' "/proc/${pid}/stat" 2>/dev/null | awk '{print $20}'
+}
+
+boot_id() {
+  cat /proc/sys/kernel/random/boot_id 2>/dev/null || true
+}
+
+read_claim_file() {
+  if [ -f "$1" ]; then
+    tr -d '[:space:]' < "$1" 2>/dev/null || true
+  fi
+}
+
+new_claim_token() {
+  if [ -r /proc/sys/kernel/random/uuid ]; then
+    tr -d '-' < /proc/sys/kernel/random/uuid
+  else
+    printf '%s%s%s' "$(date +%s)" "$$" "${RANDOM}"
+  fi
+}
+
+# False when the claim was written during an earlier boot.
+claim_same_boot() {
+  local recorded current
+  recorded="$(read_claim_file "$1/boot")"
+  [ -n "${recorded}" ] || return 0
+  current="$(boot_id)"
+  [ -z "${current}" ] || [ "${recorded}" = "${current}" ]
 }
 
 process_cmdline() {
@@ -239,12 +266,15 @@ start_claim_holder() {
         *) eval "exec ${fd}>&-" 2>/dev/null || true ;;
       esac
     done
-    while [ -d "${claim}" ]; do
+    # An orphaned holder gives up after a day.
+    deadline=$((SECONDS + 86400))
+    while [ -d "${claim}" ] && [ "${SECONDS}" -lt "${deadline}" ]; do
       sleep 0.2
     done
   ) >/dev/null 2>&1 &
   holder_pid="$!"
   printf '%s\n' "${holder_pid}" > "${claim}/holder"
+  process_start_id "${holder_pid}" > "${claim}/holder-start"
   CACHE_CLAIM_HOLDER_PIDS="${CACHE_CLAIM_HOLDER_PIDS} ${holder_pid}"
   disown "${holder_pid}" 2>/dev/null || true
   printf '%s' "${holder_pid}"
@@ -278,13 +308,30 @@ claim_owner_line() {
   local pid start
   pid="$(claim_owner_pid "${claim}")"
   start="$(process_start_id "${pid}")"
+  if [ -n "${claim}" ] && [ -d "${claim}" ]; then
+    boot_id > "${claim}/boot"
+  fi
   printf '%s %s %s %s %s\n' "${GITHUB_RUN_ID:-local}" "${GITHUB_JOB:-job}" "${now}" "${pid}" "${start:-0}"
+}
+
+write_claim() {
+  local claim="$1" now="$2" token="${3:-}"
+  [ -n "${token}" ] || token="$(new_claim_token)"
+  printf '%s\n' "${token}" > "${claim}/token"
+  claim_owner_line "${now}" "${claim}" > "${claim}/owner"
 }
 
 owner_is_live() {
   local owner_file="$1"
   local run_id started pid start now current worker_state
   if [ ! -f "${owner_file}" ]; then
+    return 1
+  fi
+  local claim_dir token
+  claim_dir="$(dirname "${owner_file}")"
+  claim_same_boot "${claim_dir}" || return 1
+  token="$(read_claim_file "${claim_dir}/token")"
+  if [ -n "${token}" ] && [ -e "${claim_dir}/released-${token}" ]; then
     return 1
   fi
   run_id="$(awk '{print $1}' "${owner_file}" 2>/dev/null || true)"
@@ -295,7 +342,14 @@ owner_is_live() {
   if [ -n "${pid}" ] && [ "${pid}" -gt 1 ] 2>/dev/null; then
     if [ -d "/proc/${pid}" ] || kill -0 "${pid}" 2>/dev/null; then
       current="$(process_start_id "${pid}")"
-      if [ -z "${start}" ] || [ "${start}" = "0" ] || [ -z "${current}" ] || [ "${current}" = "${start}" ]; then
+      if [ -z "${start}" ] || [ "${start}" = "0" ] || [ -z "${current}" ]; then
+        # Without a start time the pid may be reused, so bound the claim's age.
+        if [[ "${started}" =~ ^[0-9]+$ ]] && [ $((now - started)) -gt 86400 ]; then
+          return 1
+        fi
+        return 0
+      fi
+      if [ "${current}" = "${start}" ]; then
         return 0
       fi
     fi
@@ -401,57 +455,130 @@ claim_target_slot() {
   for i in 0 1 2 3; do
     claim="${claims}/slot-${i}"
     if mkdir "${claim}" 2>/dev/null; then
-      claim_owner_line "${now}" "${claim}" > "${claim}/owner"
+      write_claim "${claim}" "${now}"
       printf '%s' "${i}"
       return 0
     fi
     if [ -d "${claim}" ] && ! owner_is_live "${claim}/owner"; then
       rm -rf "${claim}"
       if mkdir "${claim}" 2>/dev/null; then
-        claim_owner_line "${now}" "${claim}" > "${claim}/owner"
+        write_claim "${claim}" "${now}"
         printf '%s' "${i}"
         return 0
       fi
     fi
   done
-  overflow="overflow-${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-job}"
+  local token
+  token="$(new_claim_token)"
+  overflow="overflow-${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-job}-${token:0:12}"
   mkdir -p "${claims}/${overflow}"
-  claim_owner_line "${now}" "${claims}/${overflow}" > "${claims}/${overflow}/owner"
+  write_claim "${claims}/${overflow}" "${now}" "${token}"
   printf '%s' "${overflow}"
 }
 
+claim_dir_for_slot() {
+  case "$2" in
+    0|1|2|3) printf '%s/target-claims/slot-%s' "$1" "$2" ;;
+    overflow-*/*|*..*) return 1 ;;
+    overflow-*) printf '%s/target-claims/%s' "$1" "$2" ;;
+    *) return 1 ;;
+  esac
+}
+
+claim_token_for_slot() {
+  local claim
+  claim="$(claim_dir_for_slot "$1" "$2")" || return 0
+  read_claim_file "${claim}/token"
+}
+
+# Signal the holder only when pid and start time both match, so a reused pid
+# is never killed. An unverified holder exits by itself once the claim is gone.
 stop_claim_holder() {
   local claim="$1"
-  local pid
-  if [ ! -f "${claim}/holder" ]; then
+  local pid start current owner_pid
+  pid="$(read_claim_file "${claim}/holder")"
+  if ! [[ "${pid}" =~ ^[0-9]+$ ]] || [ "${pid}" -le 1 ]; then
     return 0
   fi
-  pid="$(tr -d '[:space:]' < "${claim}/holder" 2>/dev/null || true)"
-  if [ -z "${pid}" ] || [ "${pid}" -le 1 ] 2>/dev/null; then
+  claim_same_boot "${claim}" || return 0
+  start="$(read_claim_file "${claim}/holder-start")"
+  if [ -z "${start}" ]; then
+    owner_pid="$(awk '{print $4}' "${claim}/owner" 2>/dev/null || true)"
+    if [ "${owner_pid}" = "${pid}" ]; then
+      start="$(awk '{print $5}' "${claim}/owner" 2>/dev/null || true)"
+    fi
+  fi
+  if [ -z "${start}" ] || [ "${start}" = "0" ]; then
     return 0
   fi
-  if [ -d "/proc/${pid}" ]; then
+  current="$(process_start_id "${pid}")"
+  if [ "${current}" = "${start}" ]; then
     kill "${pid}" 2>/dev/null || true
   fi
+}
+
+# True when the caller owns the claim. Claims from v0.5 carry a token. Older
+# claims have none and are checked against the caller's Runner.Worker.
+caller_owns_claim() {
+  local claim="$1" token="${2:-}"
+  local recorded owner_pid worker
+  recorded="$(read_claim_file "${claim}/token")"
+  if [ -n "${token}" ]; then
+    [ "${token}" = "${recorded}" ]
+    return $?
+  fi
+  owner_pid="$(awk '{print $4}' "${claim}/owner" 2>/dev/null || true)"
+  worker="$(find_runner_worker_ancestor || true)"
+  if [ -n "${recorded}" ]; then
+    [ -n "${worker}" ] && [ "${worker}" = "${owner_pid}" ]
+    return $?
+  fi
+  if [ -n "${worker}" ] && [ -n "${owner_pid}" ] && [ "${worker}" != "${owner_pid}" ] &&
+    is_runner_worker_pid "${owner_pid}"; then
+    return 1
+  fi
+  return 0
 }
 
 release_target_slot() {
   local cache_root="$1"
   local slot="${2:-}"
+  local token="${3:-}"
+  local claim
   if [ -z "${cache_root}" ] || [ -z "${slot}" ]; then
     return 0
   fi
+  claim="$(claim_dir_for_slot "${cache_root}" "${slot}")" || return 0
+  if [ -d "${claim}" ]; then
+    if ! caller_owns_claim "${claim}" "${token}"; then
+      printf 'local-cache: slot=%s is owned by another claim; not released\n' "${slot}"
+      return 0
+    fi
+    stop_claim_holder "${claim}"
+  fi
   case "${slot}" in
-    0|1|2|3)
-      stop_claim_holder "${cache_root}/target-claims/slot-${slot}"
-      rm -rf "${cache_root}/target-claims/slot-${slot}"
-      ;;
-    overflow-*)
-      stop_claim_holder "${cache_root}/target-claims/${slot}"
-      rm -rf "${cache_root}/target-${slot}"
-      rm -rf "${cache_root}/target-claims/${slot}"
-      ;;
+    overflow-*) rm -rf "${cache_root}/target-${slot}" ;;
   esac
+  rm -rf "${claim}"
+}
+
+# Without the setup lock, a tokened claim is only marked released. The marker
+# names this claim's token, so it cannot affect a later owner.
+release_target_slot_unlocked() {
+  local cache_root="$1"
+  local slot="${2:-}"
+  local token="${3:-}"
+  local claim recorded
+  claim="$(claim_dir_for_slot "${cache_root}" "${slot}")" || return 0
+  [ -d "${claim}" ] || return 0
+  recorded="$(read_claim_file "${claim}/token")"
+  if [ -z "${recorded}" ]; then
+    release_target_slot "${cache_root}" "${slot}" "${token}"
+    return 0
+  fi
+  caller_owns_claim "${claim}" "${token}" || return 0
+  : > "${claim}/released-${recorded}" 2>/dev/null || true
+  stop_claim_holder "${claim}"
 }
 
 trim_dir_to_budget() {
@@ -588,7 +715,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       claim_target_slot "${2:?cache root}"
       ;;
     release)
-      release_target_slot "${2:?cache root}" "${3:-}"
+      release_target_slot "${2:?cache root}" "${3:-}" "${4:-}"
       ;;
     *)
       echo "usage: local-cache.sh maintain|claim|release ..." >&2
