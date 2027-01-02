@@ -32,7 +32,7 @@ const ACTION_ROOT = actionRoot();
 function runRelease() {
   const cacheRoot = core.getState("cache_root") || process.env.CI_RUNNER_CACHE_ROOT || "";
   const slot = core.getState("cache_slot") || process.env.CI_CACHE_SLOT || "";
-  const maxGb = core.getState("cache_max_gb") || process.env.CI_CACHE_MAX_GB || "30";
+  const maxGb = process.env.CI_CACHE_MAX_GB || core.getState("cache_max_gb") || "30";
   if (!cacheRoot) {
     core.info("runner-env: no isolated cache root; nothing to release");
     return;

@@ -155,6 +155,11 @@ on:
         required: false
         type: string
         default: "30"
+      cargo-slot:
+        description: Claim a Cargo target slot on self-hosted runners. auto follows whether toolchains includes rust.
+        required: false
+        type: string
+        default: auto
       instance-id:
         description: >
           Optional suffix so several calls of this workflow in one run do not
@@ -264,6 +269,7 @@ jobs:
           force-isolation: ${{ inputs.force-isolation }}
           max-workers: ${{ inputs.max-workers }}
           cache-max-gb: ${{ inputs.cache-max-gb }}
+          cargo-slot: ${{ inputs.cargo-slot }}
       - name: Restore GitHub-hosted caches
         if: inputs.static-check != 'off' && steps.decide.outputs.run_heavy == 'true' && steps.runner_env.outputs.isolated != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -396,6 +402,7 @@ jobs:
           force-isolation: ${{ inputs.force-isolation }}
           max-workers: ${{ inputs.max-workers }}
           cache-max-gb: ${{ inputs.cache-max-gb }}
+          cargo-slot: ${{ inputs.cargo-slot }}
       - name: Restore GitHub-hosted caches
         if: steps.runner_env.outputs.isolated != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -481,6 +488,7 @@ jobs:
           force-isolation: ${{ inputs.force-isolation }}
           max-workers: ${{ inputs.max-workers }}
           cache-max-gb: ${{ inputs.cache-max-gb }}
+          cargo-slot: ${{ inputs.cargo-slot }}
       - name: Restore GitHub-hosted caches
         if: steps.runner_env.outputs.isolated != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -740,6 +748,7 @@ jobs:
           force-isolation: ${{ inputs.force-isolation }}
           max-workers: ${{ inputs.max-workers }}
           cache-max-gb: ${{ inputs.cache-max-gb }}
+          cargo-slot: ${{ inputs.cargo-slot }}
       - name: Restore GitHub-hosted caches
         if: steps.runner_env.outputs.isolated != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -831,6 +840,7 @@ jobs:
           force-isolation: ${{ inputs.force-isolation }}
           max-workers: ${{ inputs.max-workers }}
           cache-max-gb: ${{ inputs.cache-max-gb }}
+          cargo-slot: ${{ inputs.cargo-slot }}
       - name: Restore GitHub-hosted caches
         if: steps.runner_env.outputs.isolated != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

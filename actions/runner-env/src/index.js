@@ -44,6 +44,8 @@ function aliasInputs(env) {
     ["cache-root", "CACHE_ROOT"],
     ["max-workers", "MAX_WORKERS"],
     ["cache-max-gb", "CACHE_MAX_GB"],
+    ["cargo-slot", "CARGO_SLOT"],
+    ["skip-cache-maintenance", "SKIP_CACHE_MAINTENANCE"],
     ["rust", "RUST"],
     ["node", "NODE"],
     ["dotnet", "DOTNET"],
@@ -138,7 +140,7 @@ function runSetup() {
   }
   const cacheRoot = outputs.cache_root || process.env.CI_RUNNER_CACHE_ROOT || "";
   const slot = outputs.cache_slot || process.env.CI_CACHE_SLOT || "";
-  const maxGb = core.getInput("cache-max-gb") || process.env.INPUT_CACHE_MAX_GB || "30";
+  const maxGb = core.getInput("cache-max-gb") || process.env.INPUT_CACHE_MAX_GB || "";
   core.saveState("cache_root", cacheRoot);
   core.saveState("cache_slot", slot);
   core.saveState("cache_claim_token", outputs.cache_claim_token || "");

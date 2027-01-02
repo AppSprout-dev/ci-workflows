@@ -618,6 +618,103 @@ function Test-OverflowActive {
     return $false
 }
 
+# Days after which unused Cargo output counts as stale.
+function Get-CachePruneDays {
+    $raw = [string]$env:CI_CACHE_PRUNE_DAYS
+    if ($raw -match '^[1-9][0-9]{0,4}$') { return [int]$raw }
+    return 14
+}
+
+function Remove-AbandonedOverflow {
+    param([string]$CacheRoot)
+    Get-ChildItem -LiteralPath $CacheRoot -Directory -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -like 'target-overflow-*'
+    } | ForEach-Object {
+        if (-not (Test-OverflowActive -CacheRoot $CacheRoot -DirName $_.Name)) {
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# Remove incremental output older than the cutoff. With -Units, also remove
+# superseded build units, keeping the newest unit of each crate. Only call
+# this for a target directory no other job is using.
+function Remove-StaleTargetOutput {
+    param([string]$Target, [switch]$Units)
+    if (-not (Test-Path -LiteralPath $Target)) { return }
+    $cutoff = [DateTime]::UtcNow.AddDays(-(Get-CachePruneDays))
+    $profiles = New-Object System.Collections.Generic.List[string]
+    foreach ($first in @(Get-ChildItem -LiteralPath $Target -Directory -Force -ErrorAction SilentlyContinue)) {
+        $profiles.Add($first.FullName)
+        foreach ($second in @(Get-ChildItem -LiteralPath $first.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+            $profiles.Add($second.FullName)
+        }
+    }
+    foreach ($profileDir in $profiles) {
+        $fingerprints = Join-Path $profileDir '.fingerprint'
+        if (-not (Test-Path -LiteralPath $fingerprints)) { continue }
+        $incremental = Join-Path $profileDir 'incremental'
+        if (Test-Path -LiteralPath $incremental) {
+            foreach ($item in @(Get-ChildItem -LiteralPath $incremental -Force -ErrorAction SilentlyContinue)) {
+                if ($item.LastWriteTimeUtc -lt $cutoff) {
+                    Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        if (-not $Units) { continue }
+        $seen = @{}
+        $deps = Join-Path $profileDir 'deps'
+        $build = Join-Path $profileDir 'build'
+        $entries = @(Get-ChildItem -LiteralPath $fingerprints -Directory -Force -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)
+        foreach ($entry in $entries) {
+            if ($entry.Name -notmatch '^(.+)-([0-9a-f]{16})$') { continue }
+            $crate = $Matches[1]
+            $hash = $Matches[2]
+            if (-not $seen.ContainsKey($crate)) { $seen[$crate] = $true; continue }
+            if ($entry.LastWriteTimeUtc -ge $cutoff) { continue }
+            Remove-Item -LiteralPath $entry.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            $buildDir = Join-Path $build $entry.Name
+            if (Test-Path -LiteralPath $buildDir) {
+                Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if (Test-Path -LiteralPath $deps) {
+                Get-ChildItem -LiteralPath $deps -Force -Filter ("*-{0}*" -f $hash) -ErrorAction SilentlyContinue | ForEach-Object {
+                    Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    }
+}
+
+# At most one age-based prune per target directory per day.
+function Remove-StaleTargetOutputDaily {
+    param([string]$Target)
+    if (-not (Test-Path -LiteralPath $Target)) { return }
+    $stamp = Join-Path $Target '.ci-pruned'
+    if ([IO.File]::Exists($stamp) -and [IO.File]::GetLastWriteTimeUtc($stamp) -gt [DateTime]::UtcNow.AddDays(-1)) { return }
+    Remove-StaleTargetOutput -Target $Target
+    try { [IO.File]::WriteAllText($stamp, '') } catch { }
+}
+
+function Get-SlotTargetDir {
+    param([string]$CacheRoot, [string]$Slot)
+    if ($Slot -eq '0') { return (Join-Path $CacheRoot 'target') }
+    return (Join-Path $CacheRoot ("target-slot-{0}" -f $Slot))
+}
+
+function Remove-StaleBeforeOverflow {
+    param([string]$CacheRoot)
+    Remove-AbandonedOverflow -CacheRoot $CacheRoot
+    Remove-AbandonedScratch -CacheRoot $CacheRoot
+    Remove-StaleClaims -CacheRoot $CacheRoot
+    foreach ($i in 0, 1, 2, 3) {
+        if (-not (Test-SlotClaimed -CacheRoot $CacheRoot -Slot ([string]$i))) {
+            Remove-StaleTargetOutput -Target (Get-SlotTargetDir -CacheRoot $CacheRoot -Slot ([string]$i)) -Units
+        }
+    }
+    [Console]::Error.WriteLine('local-cache: all target slots are in use; pruned stale output before overflow')
+}
+
 function Claim-TargetSlot {
     param([string]$CacheRoot)
     $claims = Join-Path $CacheRoot 'target-claims'
@@ -642,6 +739,19 @@ function Claim-TargetSlot {
                 }
             }
         }
+    }
+    # Every slot is taken. Reclaim what can be reclaimed before going cold.
+    Remove-StaleBeforeOverflow -CacheRoot $CacheRoot
+    foreach ($i in 0, 1, 2, 3) {
+        $claim = Join-Path $claims ("slot-{0}" -f $i)
+        if (Test-Path -LiteralPath $claim) { continue }
+        try {
+            New-Item -ItemType Directory -Path $claim -ErrorAction Stop | Out-Null
+        } catch {
+            continue
+        }
+        Write-Claim -Claim $claim
+        return [string]$i
     }
     $run = if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'local' }
     $job = if ($env:GITHUB_JOB) { $env:GITHUB_JOB } else { 'job' }
@@ -724,6 +834,9 @@ function Release-TargetSlot {
             return
         }
         Stop-ClaimHolder -Claim $claim
+        if ($Slot -match '^[0-3]$' -and $env:CI_CACHE_SKIP_MAINTENANCE -ne 'true') {
+            Remove-StaleTargetOutputDaily -Target (Get-SlotTargetDir -CacheRoot $CacheRoot -Slot $Slot)
+        }
     }
     if ($Slot -like 'overflow-*') {
         $dir = Join-Path $CacheRoot ("target-{0}" -f $Slot)
@@ -753,6 +866,73 @@ function Release-TargetSlotUnlocked {
     Stop-ClaimHolder -Claim $claim
 }
 
+# Drop whole extracted crates, oldest first. Removing single files would leave
+# crates that Cargo still believes are complete.
+function Limit-CrateCache {
+    param([string]$Dir, [int64]$Budget)
+    if (-not (Test-Path -LiteralPath $Dir)) { return }
+    $size = [int64](Get-CacheBytes $Dir)
+    if ($size -le $Budget) { return }
+    $crates = @(Get-ChildItem -LiteralPath $Dir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+        Get-ChildItem -LiteralPath $_.FullName -Directory -ErrorAction SilentlyContinue
+    } | Sort-Object LastWriteTimeUtc)
+    foreach ($crate in $crates) {
+        if ($size -le $Budget) { break }
+        $bytes = [int64](Get-CacheBytes $crate.FullName)
+        Remove-Item -LiteralPath $crate.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        $size -= $bytes
+    }
+}
+
+# Recorded by maintenance as "<bytes> <budget> <epoch> <id>".
+function Write-CacheSize {
+    param([string]$CacheRoot, [int64]$Size, [int64]$Budget)
+    $id = if ($env:CI_CACHE_MAINT_ID) { [string]$env:CI_CACHE_MAINT_ID } else { 'none' }
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    try {
+        [IO.File]::WriteAllText((Join-Path $CacheRoot '.cache-size'), ("{0} {1} {2} {3}" -f $Size, $Budget, $now, $id))
+    } catch { }
+}
+
+function Read-CacheSize {
+    param([string]$CacheRoot)
+    $text = Read-ClaimFile (Join-Path $CacheRoot '.cache-size')
+    if ($text -notmatch '^([0-9]{1,18}) ([0-9]{1,18}) ([0-9]{1,18}) ?(\S*)$') { return $null }
+    return @{ Size = [int64]$Matches[1]; Budget = [int64]$Matches[2]; At = [int64]$Matches[3]; Id = [string]$Matches[4] }
+}
+
+# Setup-time maintenance. Uses the size recorded at the last release and
+# never walks a cache that was within budget.
+function Initialize-LocalCache {
+    param([string]$CacheRoot, [int]$MaxGb = 30)
+    $maxBytes = [int64]$MaxGb * 1GB
+    Remove-StaleClaims -CacheRoot $CacheRoot
+    Remove-AbandonedScratch -CacheRoot $CacheRoot
+    $recorded = Read-CacheSize -CacheRoot $CacheRoot
+    if ($null -eq $recorded) {
+        Write-Output ("local-cache: size=unrecorded budget={0} cleanup=deferred" -f $maxBytes)
+        return
+    }
+    if ($recorded.Size -gt $maxBytes -and $maxBytes -lt $recorded.Budget) {
+        # The bound shrank since the last pass, so trim before a slot is claimed.
+        Maintain-LocalCache -CacheRoot $CacheRoot -MaxGb $MaxGb
+        return
+    }
+    Write-Output ("local-cache: size={0} budget={1} cleanup=deferred source=recorded" -f $recorded.Size, $maxBytes)
+}
+
+# True when this release can skip measuring.
+function Test-ReleaseCanSkip {
+    param([string]$CacheRoot, [int]$MaxGb, [string]$Slot)
+    $recorded = Read-CacheSize -CacheRoot $CacheRoot
+    if ($null -eq $recorded) { return $false }
+    $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $recorded.At
+    if ($age -lt 0) { return $false }
+    if ($env:CI_CACHE_MAINT_ID -and $recorded.Id -ceq [string]$env:CI_CACHE_MAINT_ID) { return $true }
+    # Jobs without a Cargo slot grow the cache slowly, so an hourly check is enough.
+    return ([string]::IsNullOrWhiteSpace($Slot) -and $age -lt 3600 -and $recorded.Size -le ([int64]$MaxGb * 1GB))
+}
+
 function Maintain-LocalCache {
     param([string]$CacheRoot, [int]$MaxGb = 30)
     if (-not (Test-Path -LiteralPath $CacheRoot)) { return }
@@ -761,17 +941,12 @@ function Maintain-LocalCache {
     $maxBytes = [int64]$MaxGb * 1GB
     $size = Get-CacheBytes $CacheRoot
     if ($size -le $maxBytes) {
+        Write-CacheSize -CacheRoot $CacheRoot -Size $size -Budget $maxBytes
         Write-Output ("local-cache: size={0} budget={1} cleanup=skipped" -f $size, $maxBytes)
         return
     }
     Write-Output ("local-cache: size={0} budget={1} cleanup=start" -f $size, $maxBytes)
-    Get-ChildItem -LiteralPath $CacheRoot -Directory -ErrorAction SilentlyContinue | Where-Object {
-        $_.Name -like 'target-overflow-*'
-    } | ForEach-Object {
-        if (-not (Test-OverflowActive -CacheRoot $CacheRoot -DirName $_.Name)) {
-            Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }
+    Remove-AbandonedOverflow -CacheRoot $CacheRoot
     foreach ($slot in 1, 2, 3) {
         if (Test-SlotClaimed -CacheRoot $CacheRoot -Slot ([string]$slot)) { continue }
         $slotDir = Join-Path $CacheRoot ("target-slot-{0}" -f $slot)
@@ -785,6 +960,14 @@ function Maintain-LocalCache {
         Get-ChildItem -LiteralPath $target -Recurse -Directory -Filter 'incremental' -ErrorAction SilentlyContinue | ForEach-Object {
             Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }
+        Remove-StaleTargetOutput -Target $target -Units
+    }
+    # Virtualenvs no job has asked for in two weeks.
+    $idle = [DateTime]::UtcNow.AddDays(-14)
+    foreach ($venv in @(Get-ChildItem -LiteralPath $CacheRoot -Directory -Filter 'venv-*' -ErrorAction SilentlyContinue)) {
+        if ($venv.Name -notlike 'venv-*' -or $venv.LastWriteTimeUtc -ge $idle) { continue }
+        if ($env:UV_PROJECT_ENVIRONMENT -and ([IO.Path]::GetFullPath($env:UV_PROJECT_ENVIRONMENT) -eq $venv.FullName)) { continue }
+        Remove-Item -LiteralPath $venv.FullName -Recurse -Force -ErrorAction SilentlyContinue
     }
     $records = @(Get-CacheFileRecords -Root $CacheRoot)
     $size = Measure-CacheRecords -Records $records
@@ -802,8 +985,7 @@ function Maintain-LocalCache {
         }
         $prefixes = @(
             ((Join-Path $CacheRoot 'uv-cache') + [IO.Path]::DirectorySeparatorChar),
-            ((Join-Path $CacheRoot 'pip') + [IO.Path]::DirectorySeparatorChar),
-            ((Join-Path $CacheRoot (Join-Path 'cargo' (Join-Path 'registry' 'src'))) + [IO.Path]::DirectorySeparatorChar)
+            ((Join-Path $CacheRoot 'pip') + [IO.Path]::DirectorySeparatorChar)
         )
         $candidates = New-Object System.Collections.Generic.List[object]
         foreach ($record in $records) {
@@ -825,12 +1007,16 @@ function Maintain-LocalCache {
             }
         }
     }
-    $size = Get-CacheBytes $CacheRoot
+    if ($size -gt $maxBytes) {
+        Limit-CrateCache -Dir (Join-Path $CacheRoot (Join-Path 'cargo' (Join-Path 'registry' 'src'))) -Budget ([int64][Math]::Floor($maxBytes / 6))
+        $size = Get-CacheBytes $CacheRoot
+    }
     if ($size -gt $maxBytes -and (Test-Path -LiteralPath $target) -and -not $slot0Claimed) {
         Get-ChildItem -LiteralPath $target -Force -ErrorAction SilentlyContinue | ForEach-Object {
             Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }
+        $size = Get-CacheBytes $CacheRoot
     }
-    $size = Get-CacheBytes $CacheRoot
+    Write-CacheSize -CacheRoot $CacheRoot -Size $size -Budget $maxBytes
     Write-Output ("local-cache: size={0} budget={1} cleanup=done" -f $size, $maxBytes)
 }

@@ -36,6 +36,16 @@ on:
         required: false
         type: string
         default: ""
+      cache-max-gb:
+        description: Size bound in GiB for a self-hosted runner's local cache. Empty keeps the bound last enforced there, or 30.
+        required: false
+        type: string
+        default: ""
+      cargo-slot:
+        description: Claim a Cargo target slot on self-hosted runners. auto follows whether toolchains includes rust.
+        required: false
+        type: string
+        default: auto
       toolchains:
         description: Comma-separated toolchains for runner-env.
         required: false
@@ -105,6 +115,8 @@ jobs:
           python-uv: ${{ contains(inputs.toolchains, 'python-uv') }}
           node: ${{ contains(inputs.toolchains, 'node') }}
           dotnet: ${{ contains(inputs.toolchains, 'dotnet') }}
+          cache-max-gb: ${{ inputs.cache-max-gb }}
+          cargo-slot: ${{ inputs.cargo-slot }}
           force-isolation: ${{ inputs.force-isolation }}
       - name: Restore GitHub-hosted caches
         if: steps.runner_env.outputs.isolated != 'true'

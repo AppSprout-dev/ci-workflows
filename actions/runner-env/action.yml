@@ -60,9 +60,21 @@ inputs:
     required: false
     default: ""
   cache-max-gb:
-    description: Size bound in GiB for this runner's persistent local cache.
+    description: >
+      Size bound in GiB for this runner's persistent local cache. Empty keeps
+      the bound last enforced on this runner, or 30.
     required: false
-    default: "30"
+    default: ""
+  cargo-slot:
+    description: >
+      Claim a Cargo target slot and set CARGO_TARGET_DIR. auto follows rust.
+      Set true for jobs that run Cargo without requesting the Rust toolchain.
+    required: false
+    default: "auto"
+  skip-cache-maintenance:
+    description: Skip cache size accounting and trimming for this job. A claimed slot is still released.
+    required: false
+    default: "false"
 
 outputs:
   isolated:
@@ -78,7 +90,7 @@ outputs:
   github_cache:
     description: true when the caller should restore actions/cache.
   cache_slot:
-    description: Claimed cargo target slot, or empty on GitHub-hosted no-op and fork scratch.
+    description: Claimed cargo target slot, fork on fork scratch, or empty when no slot was claimed.
   cache_claim_token:
     description: Owner token for the claimed slot. Release ignores a claim with a different token.
   rust_ready:

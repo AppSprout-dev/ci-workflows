@@ -5,5 +5,6 @@
   "custom_job_result": "success",
   "mode_input": "enforce",
   "reuse_writer_event": "push",
-  "escape_count": 0
+  "escape_count": 0,
+  "cargo_slot": "auto"
 }

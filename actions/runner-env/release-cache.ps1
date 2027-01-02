@@ -34,7 +34,13 @@ $lock = $null
 try {
     $lock = Enter-CacheLock -CacheRoot $cacheRoot
     Release-TargetSlot -CacheRoot $cacheRoot -Slot $slot -Token $token
-    Maintain-LocalCache -CacheRoot $cacheRoot -MaxGb $maxGb
+    if ($env:CI_CACHE_SKIP_MAINTENANCE -eq 'true') {
+        Write-Output 'local-cache: cleanup=skipped reason=skip-cache-maintenance'
+    } elseif (Test-ReleaseCanSkip -CacheRoot $cacheRoot -MaxGb $maxGb -Slot $slot) {
+        Write-Output ("local-cache: size={0} cleanup=skipped reason=recently-measured" -f (Read-CacheSize -CacheRoot $cacheRoot).Size)
+    } else {
+        Maintain-LocalCache -CacheRoot $cacheRoot -MaxGb $maxGb
+    }
     Write-Output ("release-cache: released slot={0} cache_root={1}" -f $(if ($slot) { $slot } else { 'none' }), $cacheRoot)
 } catch {
     try {

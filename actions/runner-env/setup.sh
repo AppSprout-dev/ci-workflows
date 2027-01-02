@@ -28,6 +28,11 @@ rust_components="${INPUT_RUST_COMPONENTS:-}"
 force_isolation="$(parse_bool force-isolation "${INPUT_FORCE_ISOLATION:-false}")"
 max_workers="${INPUT_MAX_WORKERS:-}"
 cache_max_gb="${INPUT_CACHE_MAX_GB:-30}"
+want_slot="${want_rust}"
+if [ -n "${INPUT_CARGO_SLOT:-}" ] && [ "${INPUT_CARGO_SLOT}" != "auto" ]; then
+  want_slot="$(parse_bool cargo-slot "${INPUT_CARGO_SLOT}")"
+fi
+skip_maintenance="$(parse_bool skip-cache-maintenance "${INPUT_SKIP_CACHE_MAINTENANCE:-false}")"
 
 if [ -n "${max_workers}" ]; then
   if ! [[ "${max_workers}" =~ ^[1-9][0-9]*$ ]]; then
@@ -186,8 +191,18 @@ exec 9>"${lock_file}"
 arm_cache_lock_traps
 wait_for_setup_lock 9
 
+# An unset bound inherits the one last enforced on this runner.
+if [ -z "${INPUT_CACHE_MAX_GB:-}" ] && read_cache_size "${cache_root}" && [ "${RECORDED_BUDGET}" -ge 1073741824 ]; then
+  cache_max_gb="$((RECORDED_BUDGET / 1073741824))"
+fi
+
 fork_scratch=""
 cache_slot=""
+held_slot=""
+if [ -n "${CI_CACHE_SLOT:-}" ] && [ "${CI_RUNNER_CACHE_ROOT:-}" = "${cache_root}" ] &&
+  [ -n "${CI_CACHE_CLAIM_TOKEN:-}" ] && [ "$(claim_token_for_slot "${cache_root}" "${CI_CACHE_SLOT}")" = "${CI_CACHE_CLAIM_TOKEN}" ]; then
+  held_slot="${CI_CACHE_SLOT}"
+fi
 if is_fork_pr; then
   fork_scratch="${cache_root}/untrusted/${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-job}"
   if [ -e "${fork_scratch}" ]; then
@@ -197,13 +212,21 @@ if is_fork_pr; then
   write_scratch_owner "${fork_scratch}"
   printf 'runner-env: fork pull request uses scratch cache %s and does not write the trusted runner cache\n' "${fork_scratch}"
 else
-  cache_slot="$(claim_target_slot "${cache_root}")"
+  if [ "${skip_maintenance}" -eq 0 ]; then
+    prepare_local_cache "${cache_root}" "${cache_max_gb}"
+  fi
+  if [ -n "${held_slot}" ]; then
+    cache_slot="${held_slot}"
+  elif [ "${want_slot}" -eq 1 ]; then
+    cache_slot="$(claim_target_slot "${cache_root}")"
+  else
+    printf 'runner-env: no Cargo target slot claimed; set rust or cargo-slot to true to claim one\n'
+  fi
 fi
 
 lockfile_key() {
   local files=(
-    uv.lock poetry.lock Pipfile.lock requirements.txt Cargo.lock package-lock.json
-    packages.lock.json
+    uv.lock poetry.lock Pipfile.lock requirements.txt
   )
   local found=0
   local file
@@ -219,9 +242,11 @@ lockfile_key() {
   {
     for file in "${files[@]}"; do
       if [ -f "${GITHUB_WORKSPACE:-.}/${file}" ]; then
-        sha256sum "${GITHUB_WORKSPACE:-.}/${file}"
+        printf '%s ' "${file}"
+        sha256sum < "${GITHUB_WORKSPACE:-.}/${file}"
       elif [ -f "${file}" ]; then
-        sha256sum "${file}"
+        printf '%s ' "${file}"
+        sha256sum < "${file}"
       fi
     done
     printf 'python=%s\n' "${python_version}"
@@ -237,7 +262,7 @@ if [ -n "${RUSTUP_HOME+x}" ]; then
   orig_rustup_home_set=1
 fi
 orig_rust_usable=0
-if [ "${want_rust}" -eq 1 ] && rust_usable_on_path; then
+if { [ "${want_rust}" -eq 1 ] || [ "${want_slot}" -eq 0 ]; } && rust_usable_on_path; then
   orig_rust_usable=1
   printf 'runner-env: existing Rust is usable with the runner original environment\n'
 fi
@@ -249,7 +274,9 @@ if [ -n "${fork_scratch}" ]; then
   PIP_CACHE_DIR="${fork_scratch}/pip"
 else
   CARGO_HOME="${cache_root}/cargo"
-  if [ "${cache_slot}" = "0" ]; then
+  if [ -z "${cache_slot}" ]; then
+    CARGO_TARGET_DIR=""
+  elif [ "${cache_slot}" = "0" ]; then
     CARGO_TARGET_DIR="${cache_root}/target"
   elif [[ "${cache_slot}" =~ ^[1-3]$ ]]; then
     CARGO_TARGET_DIR="${cache_root}/target-slot-${cache_slot}"
@@ -283,7 +310,6 @@ mkdir -p \
   "${cache_root}" \
   "${CARGO_HOME}" \
   "${RUSTUP_HOME}" \
-  "${CARGO_TARGET_DIR}" \
   "${UV_CACHE_DIR}" \
   "${UV_TOOL_DIR}" \
   "${UV_TOOL_BIN_DIR}" \
@@ -298,6 +324,11 @@ mkdir -p \
   "${DOTNET_CLI_HOME}" \
   "${NODE_HOME}" \
   "${DOTNET_HOME}"
+if [ -n "${CARGO_TARGET_DIR}" ]; then
+  mkdir -p "${CARGO_TARGET_DIR}"
+fi
+# Marks the virtualenv as in use for eviction.
+touch "${UV_PROJECT_ENVIRONMENT}"
 
 exported_cache_root="${cache_root}"
 exported_cache_base="${base_cache_root}"
@@ -317,13 +348,21 @@ fi
 append_env CI_CACHE_CLAIM_TOKEN "${claim_token}"
 write_output cache_claim_token "${claim_token}"
 append_env CI_CACHE_MAX_GB "${cache_max_gb}"
+append_env CI_CACHE_MAINT_ID "$(new_claim_token)"
+if [ "${skip_maintenance}" -eq 1 ]; then
+  append_env CI_CACHE_SKIP_MAINTENANCE "true"
+else
+  append_env CI_CACHE_SKIP_MAINTENANCE "false"
+fi
 append_env CI_LOCAL_CACHE "true"
 write_output cache_root "${exported_cache_root}"
 write_output cache_slot "${cache_slot}"
 write_output isolated "true"
 apply_worker_cap
 append_env CARGO_HOME "${CARGO_HOME}"
-append_env CARGO_TARGET_DIR "${CARGO_TARGET_DIR}"
+if [ -n "${CARGO_TARGET_DIR}" ]; then
+  append_env CARGO_TARGET_DIR "${CARGO_TARGET_DIR}"
+fi
 append_env UV_CACHE_DIR "${UV_CACHE_DIR}"
 append_env UV_PROJECT_ENVIRONMENT "${UV_PROJECT_ENVIRONMENT}"
 append_env UV_TOOL_DIR "${UV_TOOL_DIR}"
@@ -603,10 +642,6 @@ fi
 if [ "${want_dotnet}" -eq 1 ] && [ "${dotnet_ready}" != "true" ]; then
   echo "runner-env: dotnet was requested but is not ready" >&2
   exit 1
-fi
-
-if [ -z "${fork_scratch}" ]; then
-  maintain_local_cache "${cache_root}" "${cache_max_gb}"
 fi
 
 installs_skipped="false"

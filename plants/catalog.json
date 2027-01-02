@@ -242,6 +242,25 @@
       },
       "targets": "test-select",
       "source": "v0.5.0 audit"
+    },
+    {
+      "id": "v050-cargo-slot",
+      "what": "An invalid cargo-slot value reaches runner-env",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/v050.json",
+        "find": "\"cargo_slot\": \"auto\"",
+        "replace": "\"cargo_slot\": \"maybe\"",
+        "expect_matches": 1
+      },
+      "expect": {
+        "gate": "red",
+        "signal": {
+          "rule": "cargo-slot"
+        }
+      },
+      "targets": "runner-env",
+      "source": "v0.5.0 audit"
     }
   ]
 }

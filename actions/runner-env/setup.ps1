@@ -125,6 +125,11 @@ $dotnetChannel = if ([string]::IsNullOrWhiteSpace($env:INPUT_DOTNET_CHANNEL)) { 
 $rustComponents = if ($null -eq $env:INPUT_RUST_COMPONENTS) { '' } else { $env:INPUT_RUST_COMPONENTS }
 $forceIsolation = Convert-StrictBool 'force-isolation' $env:INPUT_FORCE_ISOLATION
 $maxWorkers = if ($null -eq $env:INPUT_MAX_WORKERS) { '' } else { $env:INPUT_MAX_WORKERS.Trim() }
+$wantSlot = $wantRust
+if (-not [string]::IsNullOrWhiteSpace($env:INPUT_CARGO_SLOT) -and $env:INPUT_CARGO_SLOT -ne 'auto') {
+    $wantSlot = Convert-StrictBool 'cargo-slot' $env:INPUT_CARGO_SLOT
+}
+$skipMaintenance = Convert-StrictBool 'skip-cache-maintenance' $env:INPUT_SKIP_CACHE_MAINTENANCE
 $cacheMaxGb = if ([string]::IsNullOrWhiteSpace($env:INPUT_CACHE_MAX_GB)) { '30' } else { $env:INPUT_CACHE_MAX_GB.Trim() }
 if (-not [string]::IsNullOrWhiteSpace($maxWorkers) -and $maxWorkers -notmatch '^[1-9][0-9]*$') {
     throw ("runner-env: max-workers must be empty or an integer >= 1; got '{0}'" -f $maxWorkers)
@@ -204,8 +209,21 @@ trap {
     break
 }
 
+# An unset bound inherits the one last enforced on this runner.
+if ([string]::IsNullOrWhiteSpace($env:INPUT_CACHE_MAX_GB)) {
+    $recordedSize = Read-CacheSize -CacheRoot $cacheRoot
+    if ($null -ne $recordedSize -and $recordedSize.Budget -ge 1GB) {
+        $cacheMaxGb = [string][int][Math]::Floor($recordedSize.Budget / 1GB)
+    }
+}
+
 $forkScratch = ''
 $cacheSlot = ''
+$heldSlot = ''
+if ($env:CI_CACHE_SLOT -and $env:CI_CACHE_CLAIM_TOKEN -and $env:CI_RUNNER_CACHE_ROOT -eq $cacheRoot -and
+    ([string](Get-ClaimToken -CacheRoot $cacheRoot -Slot $env:CI_CACHE_SLOT)) -ceq [string]$env:CI_CACHE_CLAIM_TOKEN) {
+    $heldSlot = [string]$env:CI_CACHE_SLOT
+}
 if (Test-ForkPullRequest) {
     $run = if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'local' }
     $job = if ($env:GITHUB_JOB) { $env:GITHUB_JOB } else { 'job' }
@@ -219,11 +237,20 @@ if (Test-ForkPullRequest) {
     Write-ScratchOwner -Scratch $forkScratch
     Write-Output ("runner-env: fork pull request uses scratch cache {0} and does not write the trusted runner cache" -f $forkScratch)
 } else {
-    $cacheSlot = Claim-TargetSlot -CacheRoot $cacheRoot
+    if (-not $skipMaintenance) {
+        Initialize-LocalCache -CacheRoot $cacheRoot -MaxGb ([int]$cacheMaxGb)
+    }
+    if ($heldSlot) {
+        $cacheSlot = $heldSlot
+    } elseif ($wantSlot) {
+        $cacheSlot = Claim-TargetSlot -CacheRoot $cacheRoot
+    } else {
+        Write-Output 'runner-env: no Cargo target slot claimed; set rust or cargo-slot to true to claim one'
+    }
 }
 
 function Get-LockfileKey {
-    $names = @('uv.lock', 'poetry.lock', 'Pipfile.lock', 'requirements.txt', 'Cargo.lock', 'package-lock.json', 'packages.lock.json')
+    $names = @('uv.lock', 'poetry.lock', 'Pipfile.lock', 'requirements.txt')
     $roots = @()
     if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_WORKSPACE)) { $roots += $env:GITHUB_WORKSPACE }
     $roots += (Get-Location).Path
@@ -250,7 +277,7 @@ function Get-LockfileKey {
 $origRustupHome = $env:RUSTUP_HOME
 $origRustupHomeSet = Test-Path Env:RUSTUP_HOME
 $origRustUsable = $false
-if ($wantRust -and (Test-RustUsableOnPath)) {
+if (($wantRust -or -not $wantSlot) -and (Test-RustUsableOnPath)) {
     $origRustUsable = $true
     Write-Output 'runner-env: existing Rust is usable with the runner original environment'
 }
@@ -262,7 +289,9 @@ if (-not [string]::IsNullOrWhiteSpace($forkScratch)) {
     $pipCacheDir = Join-Path $forkScratch 'pip'
 } else {
     $cargoHome = Join-Path $cacheRoot 'cargo'
-    if ($cacheSlot -eq '0') {
+    if (-not $cacheSlot) {
+        $cargoTargetDir = ''
+    } elseif ($cacheSlot -eq '0') {
         $cargoTargetDir = Join-Path $cacheRoot 'target'
     } elseif ($cacheSlot -match '^[1-3]$') {
         $cargoTargetDir = Join-Path $cacheRoot ("target-slot-{0}" -f $cacheSlot)
@@ -298,10 +327,12 @@ $cargoBin = Join-Path $cargoHome 'bin'
     $uvToolBinDir, $uvPythonInstallDir, $pipCacheDir, $npmCache, $yarnCache,
     $pnpmStore, $nugetPackages, $nugetHttpCache, $dotnetCliHome, $nodeHome, $dotnetHome, $cargoBin
 ) | ForEach-Object {
-    if (-not (Test-Path -LiteralPath $_)) {
+    if ($_ -and -not (Test-Path -LiteralPath $_)) {
         New-Item -ItemType Directory -Path $_ | Out-Null
     }
 }
+# Marks the virtualenv as in use for eviction.
+try { [IO.Directory]::SetLastWriteTimeUtc($uvProjectEnvironment, [DateTime]::UtcNow) } catch { }
 
 $exportedCacheRoot = $cacheRoot
 $exportedCacheBase = $baseCacheRoot
@@ -321,13 +352,15 @@ if ([string]::IsNullOrWhiteSpace($forkScratch)) {
 Add-GitHubEnv 'CI_CACHE_CLAIM_TOKEN' $claimToken
 Write-ActionOutput 'cache_claim_token' $claimToken
 Add-GitHubEnv 'CI_CACHE_MAX_GB' $cacheMaxGb
+Add-GitHubEnv 'CI_CACHE_MAINT_ID' (New-ClaimToken)
+Add-GitHubEnv 'CI_CACHE_SKIP_MAINTENANCE' $(if ($skipMaintenance) { 'true' } else { 'false' })
 Add-GitHubEnv 'CI_LOCAL_CACHE' 'true'
 Write-ActionOutput 'cache_root' $exportedCacheRoot
 Write-ActionOutput 'cache_slot' $cacheSlot
 Write-ActionOutput 'isolated' 'true'
 Add-WorkerCap
 Add-GitHubEnv 'CARGO_HOME' $cargoHome
-Add-GitHubEnv 'CARGO_TARGET_DIR' $cargoTargetDir
+if ($cargoTargetDir) { Add-GitHubEnv 'CARGO_TARGET_DIR' $cargoTargetDir }
 Add-GitHubEnv 'UV_CACHE_DIR' $uvCacheDir
 Add-GitHubEnv 'UV_PROJECT_ENVIRONMENT' $uvProjectEnvironment
 Add-GitHubEnv 'UV_TOOL_DIR' $uvToolDir
@@ -592,10 +625,6 @@ if ($wantRust -and $rustReady -ne 'true') { throw 'runner-env: Rust was requeste
 if ($wantPython -and $pythonReady -ne 'true') { throw 'runner-env: python-uv was requested but is not ready' }
 if ($wantNode -and $nodeReady -ne 'true') { throw 'runner-env: Node was requested but is not ready' }
 if ($wantDotnet -and $dotnetReady -ne 'true') { throw 'runner-env: dotnet was requested but is not ready' }
-
-if ([string]::IsNullOrWhiteSpace($forkScratch)) {
-    Maintain-LocalCache -CacheRoot $cacheRoot -MaxGb ([int]$cacheMaxGb)
-}
 
 $installsSkipped = 'false'
 if (-not $script:installsDone) { $installsSkipped = 'true' }

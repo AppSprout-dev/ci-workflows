@@ -445,6 +445,92 @@ overflow_is_active() {
   return 1
 }
 
+# Days after which unused Cargo output counts as stale.
+cache_prune_days() {
+  local raw="${CI_CACHE_PRUNE_DAYS:-14}"
+  if [[ "${raw}" =~ ^[1-9][0-9]*$ ]]; then
+    printf '%s' "${raw}"
+  else
+    printf '14'
+  fi
+}
+
+remove_abandoned_overflow() {
+  local cache_root="$1" dir
+  for dir in "${cache_root}"/target-overflow-*; do
+    [ -e "${dir}" ] || continue
+    if overflow_is_active "${cache_root}" "${dir##*/}"; then
+      continue
+    fi
+    rm -rf "${dir}"
+  done
+}
+
+# Remove incremental output older than the cutoff. With "units", also remove
+# superseded build units, keeping the newest unit of each crate. Only call
+# this for a target directory no other job is using.
+prune_stale_target() {
+  local target="$1" scope="${2:-incremental}"
+  local days profile fp entry name crate hash
+  [ -d "${target}" ] || return 0
+  days="$(cache_prune_days)"
+  while IFS= read -r -d '' fp; do
+    profile="${fp%/.fingerprint}"
+    if [ -d "${profile}/incremental" ]; then
+      find "${profile}/incremental" -mindepth 1 -maxdepth 1 -mtime +"${days}" -exec rm -rf {} + 2>/dev/null || true
+    fi
+    [ "${scope}" = "units" ] || continue
+    declare -A seen=()
+    while IFS= read -r entry; do
+      name="${entry##*/}"
+      hash="${name##*-}"
+      crate="${name%-*}"
+      [[ "${hash}" =~ ^[0-9a-f]{16}$ ]] || continue
+      if [ -z "${seen[${crate}]+x}" ]; then
+        seen[${crate}]=1
+        continue
+      fi
+      [ -n "$(find "${entry}" -maxdepth 0 -mtime +"${days}" 2>/dev/null)" ] || continue
+      rm -rf "${entry}" "${profile}/build/${name}"
+      find "${profile}/deps" -maxdepth 1 -name "*-${hash}*" -exec rm -rf {} + 2>/dev/null || true
+    done < <(find "${fp}" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+    unset seen
+  done < <(find "${target}" -mindepth 2 -maxdepth 3 -type d -name .fingerprint -print0 2>/dev/null)
+}
+
+# At most one age-based prune per target directory per day.
+prune_stale_target_daily() {
+  local target="$1" stamp
+  [ -d "${target}" ] || return 0
+  stamp="${target}/.ci-pruned"
+  if [ -f "${stamp}" ] && [ -z "$(find "${stamp}" -maxdepth 0 -mmin +1440 2>/dev/null)" ]; then
+    return 0
+  fi
+  prune_stale_target "${target}"
+  : > "${stamp}" 2>/dev/null || true
+}
+
+slot_target_dir() {
+  if [ "$2" = "0" ]; then
+    printf '%s/target' "$1"
+  else
+    printf '%s/target-slot-%s' "$1" "$2"
+  fi
+}
+
+prune_before_overflow() {
+  local cache_root="$1" i
+  remove_abandoned_overflow "${cache_root}"
+  collect_abandoned_scratch "${cache_root}"
+  expire_stale_claims "${cache_root}"
+  for i in 0 1 2 3; do
+    if ! slot_is_claimed "${cache_root}" "${i}"; then
+      prune_stale_target "$(slot_target_dir "${cache_root}" "${i}")" units
+    fi
+  done
+  printf 'local-cache: all target slots are in use; pruned stale output before overflow\n' >&2
+}
+
 claim_target_slot() {
   local cache_root="$1"
   local claims="${cache_root}/target-claims"
@@ -466,6 +552,16 @@ claim_target_slot() {
         printf '%s' "${i}"
         return 0
       fi
+    fi
+  done
+  # Every slot is taken. Reclaim what can be reclaimed before going cold.
+  prune_before_overflow "${cache_root}"
+  for i in 0 1 2 3; do
+    claim="${claims}/slot-${i}"
+    if mkdir "${claim}" 2>/dev/null; then
+      write_claim "${claim}" "${now}"
+      printf '%s' "${i}"
+      return 0
     fi
   done
   local token
@@ -555,6 +651,13 @@ release_target_slot() {
       return 0
     fi
     stop_claim_holder "${claim}"
+    case "${slot}" in
+      0|1|2|3)
+        if [ "${CI_CACHE_SKIP_MAINTENANCE:-}" != "true" ]; then
+          prune_stale_target_daily "$(slot_target_dir "${cache_root}" "${slot}")"
+        fi
+        ;;
+    esac
   fi
   case "${slot}" in
     overflow-*) rm -rf "${cache_root}/target-${slot}" ;;
@@ -594,9 +697,11 @@ trim_dir_to_budget() {
   fi
   # One metadata pass. Track remaining size in memory, counting each inode
   # once the way du does. Delete oldest first, then one final size check.
+  local doomed
   listing="$(mktemp)"
   sorted="$(mktemp)"
-  CACHE_TRIM_TMP="${listing} ${sorted}"
+  doomed="$(mktemp)"
+  CACHE_TRIM_TMP="${listing} ${sorted} ${doomed}"
   find "${dir}" -type f -printf '%i\037%s\037%T@\037%p\0' > "${listing}" 2>/dev/null || true
   declare -A inode_bytes=()
   declare -A inode_left=()
@@ -635,20 +740,85 @@ trim_dir_to_budget() {
     fpath="${rest#*$'\037'}"
     : "${sz}" "${mt}"
     [ -n "${fpath}" ] || continue
-    rm -f "${fpath}"
+    printf '%s\0' "${fpath}"
     if [ -n "${inode_left[$ino]+x}" ] && [ "${inode_left[$ino]}" -gt 0 ]; then
       inode_left[$ino]=$((inode_left[$ino] - 1))
       if [ "${inode_left[$ino]}" -le 0 ]; then
         remaining=$((remaining - inode_bytes[$ino]))
       fi
     fi
-  done < "${sorted}"
-  rm -f "${listing}" "${sorted}"
+  done < "${sorted}" > "${doomed}"
+  xargs -0 rm -f -- < "${doomed}"
+  rm -f "${listing}" "${sorted}" "${doomed}"
   CACHE_TRIM_TMP=""
   size="$(cache_bytes "${dir}")"
   if [ "${size}" -gt "${budget}" ]; then
     printf 'local-cache: trim dir=%s size=%s budget=%s\n' "${dir}" "${size}" "${budget}"
   fi
+}
+
+# Drop whole extracted crates, oldest first. Removing single files would leave
+# crates that Cargo still believes are complete.
+trim_crates_to_budget() {
+  local dir="$1" budget="$2" size crate bytes
+  [ -d "${dir}" ] || return 0
+  size="$(cache_bytes "${dir}")"
+  [ "${size}" -gt "${budget}" ] || return 0
+  while IFS= read -r crate; do
+    [ "${size}" -gt "${budget}" ] || break
+    bytes="$(cache_bytes "${crate}")"
+    rm -rf "${crate}"
+    size=$((size - bytes))
+  done < <(find "${dir}" -mindepth 2 -maxdepth 2 -type d -printf '%T@ %p\n' 2>/dev/null | sort -n | cut -d' ' -f2-)
+}
+
+# Recorded by maintenance as "<bytes> <budget> <epoch> <id>".
+record_cache_size() {
+  local tmp="$1/.cache-size.$$"
+  if printf '%s %s %s %s\n' "$2" "$3" "$(date +%s)" "${CI_CACHE_MAINT_ID:-none}" 2>/dev/null > "${tmp}"; then
+    mv -f "${tmp}" "$1/.cache-size" 2>/dev/null || true
+  fi
+}
+
+# Sets RECORDED_SIZE, RECORDED_BUDGET, RECORDED_AT, RECORDED_ID.
+read_cache_size() {
+  RECORDED_SIZE="" RECORDED_BUDGET="" RECORDED_AT="" RECORDED_ID=""
+  [ -f "$1/.cache-size" ] || return 1
+  read -r RECORDED_SIZE RECORDED_BUDGET RECORDED_AT RECORDED_ID < "$1/.cache-size" || true
+  [[ "${RECORDED_SIZE}" =~ ^[0-9]+$ && "${RECORDED_BUDGET}" =~ ^[0-9]+$ && "${RECORDED_AT}" =~ ^[0-9]+$ ]]
+}
+
+# Setup-time maintenance. Uses the size recorded at the last release and
+# never walks a cache that was within budget.
+prepare_local_cache() {
+  local cache_root="$1" max_gb="${2:-30}"
+  local max_bytes=$((max_gb * 1024 * 1024 * 1024))
+  expire_stale_claims "${cache_root}"
+  collect_abandoned_scratch "${cache_root}"
+  if ! read_cache_size "${cache_root}"; then
+    printf 'local-cache: size=unrecorded budget=%s cleanup=deferred\n' "${max_bytes}"
+    return 0
+  fi
+  if [ "${RECORDED_SIZE}" -gt "${max_bytes}" ] && [ "${max_bytes}" -lt "${RECORDED_BUDGET}" ]; then
+    # The bound shrank since the last pass, so trim before a slot is claimed.
+    maintain_local_cache "${cache_root}" "${max_gb}"
+    return 0
+  fi
+  printf 'local-cache: size=%s budget=%s cleanup=deferred source=recorded\n' "${RECORDED_SIZE}" "${max_bytes}"
+}
+
+# True when this release can skip measuring.
+release_can_skip() {
+  local cache_root="$1" max_gb="$2" slot="${3:-}" age
+  read_cache_size "${cache_root}" || return 1
+  age=$(( $(date +%s) - RECORDED_AT ))
+  [ "${age}" -ge 0 ] || return 1
+  if [ -n "${CI_CACHE_MAINT_ID:-}" ] && [ "${RECORDED_ID}" = "${CI_CACHE_MAINT_ID}" ]; then
+    return 0
+  fi
+  # Jobs without a Cargo slot grow the cache slowly, so an hourly check is enough.
+  [ -z "${slot}" ] && [ "${age}" -lt 3600 ] &&
+    [ "${RECORDED_SIZE}" -le $((max_gb * 1024 * 1024 * 1024)) ]
 }
 
 maintain_local_cache() {
@@ -663,18 +833,13 @@ maintain_local_cache() {
   local size
   size="$(cache_bytes "${cache_root}")"
   if [ "${size}" -le "${max_bytes}" ]; then
+    record_cache_size "${cache_root}" "${size}" "${max_bytes}"
     printf 'local-cache: size=%s budget=%s cleanup=skipped\n' "${size}" "${max_bytes}"
     return 0
   fi
   printf 'local-cache: size=%s budget=%s cleanup=start\n' "${size}" "${max_bytes}"
-  local overflow slot_dir slot
-  for overflow in "${cache_root}"/target-overflow-*; do
-    [ -e "${overflow}" ] || continue
-    if overflow_is_active "${cache_root}" "$(basename "${overflow}")"; then
-      continue
-    fi
-    rm -rf "${overflow}"
-  done
+  local slot_dir slot venv
+  remove_abandoned_overflow "${cache_root}"
   for slot in 1 2 3; do
     slot_dir="${cache_root}/target-slot-${slot}"
     if slot_is_claimed "${cache_root}" "${slot}"; then
@@ -686,19 +851,29 @@ maintain_local_cache() {
   done
   if [ -d "${cache_root}/target" ] && ! slot_is_claimed "${cache_root}" "0"; then
     find "${cache_root}/target" -type d -name incremental -prune -exec rm -rf {} + 2>/dev/null || true
+    prune_stale_target "${cache_root}/target" units
   fi
+  # Virtualenvs no job has asked for in two weeks.
+  for venv in "${cache_root}"/venv-*; do
+    [ -d "${venv}" ] || continue
+    [ "${venv}" != "${UV_PROJECT_ENVIRONMENT:-}" ] || continue
+    if [ -n "$(find "${venv}" -maxdepth 0 -mtime +14 2>/dev/null)" ]; then
+      rm -rf "${venv}"
+    fi
+  done
   size="$(cache_bytes "${cache_root}")"
   if [ "${size}" -gt "${max_bytes}" ]; then
     trim_dir_to_budget "${cache_root}/uv-cache" $((max_bytes / 8))
     trim_dir_to_budget "${cache_root}/pip" $((max_bytes / 8))
-    trim_dir_to_budget "${cache_root}/cargo/registry/src" $((max_bytes / 6))
+    trim_crates_to_budget "${cache_root}/cargo/registry/src" $((max_bytes / 6))
+    size="$(cache_bytes "${cache_root}")"
   fi
-  size="$(cache_bytes "${cache_root}")"
   if [ "${size}" -gt "${max_bytes}" ] && [ -d "${cache_root}/target" ] && ! slot_is_claimed "${cache_root}" "0"; then
     # Last resort: drop compiled artifacts and keep the directory.
     find "${cache_root}/target" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+    size="$(cache_bytes "${cache_root}")"
   fi
-  size="$(cache_bytes "${cache_root}")"
+  record_cache_size "${cache_root}" "${size}" "${max_bytes}"
   printf 'local-cache: size=%s budget=%s cleanup=done\n' "${size}" "${max_bytes}"
 }
 

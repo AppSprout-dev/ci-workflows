@@ -94,6 +94,22 @@ const checks = [
       return aggregate(entries, 0.05).within_limit ? "" : "escape bound is above 5%";
     },
   },
+  {
+    rule: "cargo-slot",
+    run: (doc) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "repo-gate-cache-"));
+      try {
+        const ran = spawnSync("bash", [path.join(ROOT, "actions/runner-env/setup.sh")], {
+          cwd: root,
+          encoding: "utf8",
+          env: { PATH: process.env.PATH, HOME: root, RUNNER_NAME: "gate", INPUT_FORCE_ISOLATION: "true", INPUT_CACHE_ROOT: root, INPUT_CARGO_SLOT: doc.cargo_slot },
+        });
+        return ran.status === 0 ? "" : `runner-env rejected cargo-slot: ${ran.stderr.trim()}`;
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  },
 ];
 
 /**
