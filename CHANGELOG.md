@@ -1,6 +1,50 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+Keep failures visible, make reuse and selection safe, cut cache overhead, and add evidence-based CI. This release implements the [January 2027 audit](docs/audit/2027-01-grok5-audit.md). Callers stay on `@v0`. Some runs that passed on v0.4 now fail or run more work; see [docs/migrate-v0.5.md](docs/migrate-v0.5.md), which also lists deferred audit items.
+
+### Failures stay failures
+
+- Wrapped test commands, `perf-gate` commands, and planted-failure gates run with `bash --noprofile --norc -eo pipefail`. The PowerShell wrapper stops at the first failing native command and streams its output.
+- `ci-gate` fails when any test report contains failures, in every `zero-work-guard` mode. Failures below a clean JUnit header, TRX timeouts, and a caller file's `failed` count are included. Such runs are never recorded for reuse.
+- Pytest parsing handles quiet output, runs over a minute, several summaries, and color. The caller count file is used when output has no summary. `leg` on `actions/work-count` combines matrix jobs.
+- Mode inputs with surrounding whitespace or an empty value fail. Jobs outside the default `ci-gate` contract must succeed. `perf-gate` rejects non-finite numbers. Input errors are typed.
+- Cache slot claims carry an owner token, so a late release cannot free another job's slot. A holder process is signalled only when its start time and boot match. Overflow and scratch directories have unique names.
+- Fleet board sync applies label removals whose run was cancelled.
+- `static-check` reads CODEOWNERS from the base commit in GitHub's order. `paid-gpu` compares `APPROVED` case-sensitively on Windows.
+
+### Reuse and selection
+
+- Standalone `actions/result-reuse` and `actions/test-select` default to `report`, and `off` does nothing.
+- Reuse keys cover the whole tracked tree. `inputs` accepts globs and directories, `exclude` leaves files out, and files are hashed in one batch. Records carry an HMAC, expire after `max_age_hours`, and live in trust namespaces, so the default branch never reuses a pull request's record. Runs without JUnit can be reused from a work count. See [docs/result-reuse.md](docs/result-reuse.md).
+- `shadow-reuse` reads the same records as `result-reuse`.
+- Selection follows test helpers, imports between tests, modules outside the roots, subprocesses, and cross-crate includes. `dynamic_imports` declares dynamic edges. Unmapped changes and compound commands run the full suite.
+- Escape rates are aggregated with a 95% upper bound, in a per-repository ledger or with `tools/escape-rate.js`. An escape, or a bound above `max_escape_rate`, returns `enforce` to the full suite. Stored maps are per repository and written only from the integration branch. See [docs/test-selection.md](docs/test-selection.md).
+
+### Cache overhead
+
+- Setup no longer walks the cache. Size is measured once per job at release, and at most hourly for jobs without a Cargo slot. `skip-cache-maintenance` skips it.
+- A Cargo slot is claimed only for Rust jobs or with `cargo-slot: "true"`. Stale output is pruned before an overflow directory is created.
+- Eviction removes whole crates, superseded build units, and idle virtualenvs, and deletes files in batches. Virtualenvs are keyed on Python lockfiles only.
+- `nightly.yml`, `perf-gate.yml`, and `paid-gpu.yml` accept `cache-max-gb` and `cargo-slot`. An empty bound keeps the one last enforced on the runner. The PowerShell path has the same behavior.
+
+### Evidence
+
+- `actions/ci-evidence` and `tools/ci.js` plan per-shard tasks from `.ci/policy.json`, record evidence and structured failures, and check them with one verifier. The base commit's policy always applies. Proposals can reorder or add work only. Evidence is unsigned and valid within one run. See [docs/evidence.md](docs/evidence.md).
+- `evidence` on `fast-gate.yml` compares the verifier with `ci-gate`. The default is `off`.
+- `ci-summary` lists cancelled jobs, finds `test-after-build` failures, redacts more token types, and accepts any 1.x schema. `nightly.yml` passes a token for step lookup, and the serial planted-failures summary reports the real result.
+- `ci-summary` no longer downloads selection or reuse artifacts when the test job was skipped. `ci-gate`, `ci-summary`, and `changes` without static-check time out after 30 minutes.
+
+### This repository's CI
+
+- CI shows 30 checks, down from 86. `.github/ci-coverage.json` maps every earlier check to where it runs now, and `ci-gate` fails if one is missing, changed, or did not succeed.
+- `planted-failures.yml` accepts `shards`. The catalog grows from 8 to 18 plants.
+- A push to `main` reuses a green merge queue run of the same commit after re-checking its results.
+
+The maintainer tags `v0.5.0` and moves `v0` after review. This change does not create those tags.
+
+## 0.4.5
 
 - Fleet board sync labels only assert. A trigger label sets the escalate field to Yes. That field is set to No only when an `unlabeled` event removes a trigger label and none remain, or when this run newly adds the item. An `owner:` label sets Owner. Owner is cleared only when an `unlabeled` event removes the last `owner:` label. Other events leave board-set Needs Human and Owner values unchanged. Workstream is still set only, never cleared. Status is never written. The removed label is read from `payload.label.name`, and dry runs accept `--removed-label`.
 

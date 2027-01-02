@@ -6,7 +6,7 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schema_version` | string | Schema version. Current value: `1.3.0`. Readers still accept `1.0.0`, `1.1.0`, and `1.2.0`. |
+| `schema_version` | string | Schema version. Current value: `1.3.0`. Readers accept any `1.x.y` version. |
 | `repo` | string | `owner/name` of the caller repository. |
 | `sha` | string | Commit SHA of the run. |
 | `run_id` | string | GitHub Actions run id. |
@@ -14,7 +14,7 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 | `workflow` | string | Caller workflow name. |
 | `conclusion` | string | `success`, `failure`, or `cancelled`. |
 | `jobs` | array | Every summarized job and its GitHub result. |
-| `failed_jobs` | array | One entry per failed job, or per failed JUnit test when XML is present. |
+| `failed_jobs` | array | One entry per failed or cancelled job, or per failed JUnit test when XML is present. |
 | `static_check` | object | Optional. Present only when fast-gate static-check ran or was skipped as docs-only. |
 | `zero_work_guard` | object | Optional. Present only when `zero-work-guard` is `report` or `enforce`. |
 | `test_selection` | object | Optional. Present when test-select ran. Records `mode`, `reason`, and selected files. Report mode also records `select_mode: report`, `ran: full`, and `would_have_missed`. |
@@ -28,7 +28,9 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 | `ran` | string | `full` or `subset`. Report mode always records `full`. |
 | `would_have_missed` | boolean or null | True when a full-suite JUnit failure sat outside the selection enforce would have used. Null when JUnit is missing. |
 | `missed_tests` | array of strings | Failed test ids outside that selection. |
-| `junit_status` | string | `counted`, `missing`, `empty`, or `unreadable`. |
+| `junit_status` | string | `counted`, `missing`, `empty`, `unreadable`, or `unattributed`. |
+| `failures` | integer or null | Failed tests in the scored run. |
+| `escape_stats` | object or null | Aggregated outcomes, escape rate, and 95% upper bound when an escape ledger exists. |
 
 ### `result_reuse` report fields
 
@@ -38,7 +40,8 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 | `would_reuse` | boolean | True when a matching passing record exists. Report mode still runs the job. |
 | `prediction` | string | `would-reuse` or `would-run` in report mode. |
 | `real_result` | string | `success`, `failure`, or `cancelled` after the job ran. |
-| `reuse_would_have_been_correct` | boolean or null | True when report mode would have reused and the real result passed. False when it would have reused and the real result failed. Null when reuse would have run the job. |
+| `reuse_would_have_been_correct` | boolean or null | True when report mode would have reused and the real result passed. False when it would have reused and the real result failed. Null when reuse would have run the job or the job was cancelled. |
+| `trust_tier` | string | `protected` or `scoped` for a matching or recorded result, otherwise empty. |
 
 ### `jobs[]`
 
@@ -54,7 +57,7 @@ Every reusable workflow in this repository uploads one compact JSON artifact nam
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `job` | string | Failed job name. |
+| `job` | string | Failed or cancelled job name. |
 | `step` | string or null | Failed step name from the jobs API when known. |
 | `test_id` | string or null | JUnit test id (`classname::name`) when known. |
 | `message` | string | Assertion or failure message. |
