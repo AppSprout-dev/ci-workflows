@@ -25,6 +25,11 @@ on:
         required: false
         type: boolean
         default: false
+      shards:
+        description: With parallel true, pack the plants into this many jobs. 0 keeps one job per plant.
+        required: false
+        type: number
+        default: 0
 
 permissions:
   contents: read
@@ -113,9 +118,10 @@ jobs:
         shell: bash
         env:
           CATALOG: ${{ inputs.catalog }}
+          SHARDS: ${{ inputs.shards }}
         run: |
           set -euo pipefail
-          plants="$(node .ci-workflows/tools/planted-failures.js --repo . --catalog "$CATALOG" --list-plants)"
+          plants="$(node .ci-workflows/tools/planted-failures.js --repo . --catalog "$CATALOG" --list-plants --shards "$SHARDS")"
           echo "plants=${plants}" >> "$GITHUB_OUTPUT"
 
   control:
@@ -172,7 +178,8 @@ jobs:
         env:
           CATALOG: ${{ inputs.catalog }}
           PLANT: ${{ matrix.plant }}
-        run: node .ci-workflows/tools/planted-failures.js --repo . --catalog "$CATALOG" --plant "$PLANT" --skip-control --output planted-failures.json --summary planted-failures-summary.md
+          SHARDS: ${{ inputs.shards }}
+        run: node .ci-workflows/tools/planted-failures.js --repo . --catalog "$CATALOG" --plant "$PLANT" --shards "$SHARDS" --skip-control --output planted-failures.json --summary planted-failures-summary.md
       - name: Upload plant report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

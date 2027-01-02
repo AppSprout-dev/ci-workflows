@@ -3,7 +3,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { listPlantIds, runPlantedFailures } = require("../lib/plants");
+const { listPlantIds, planShards, runPlantedFailures } = require("../lib/plants");
 const { writeJson } = require("../lib/io");
 const { errorMessage } = require("../lib/errors");
 
@@ -18,6 +18,7 @@ function parseArgs(argv) {
     output: "planted-failures.json",
     summary: "planted-failures-summary.md",
     plant: "",
+    shards: "0",
     "control-only": false,
     "skip-control": false,
     "list-plants": false,
@@ -70,8 +71,12 @@ function main() {
   const args = parseArgs(process.argv.slice(2));
   const catalogPath = path.resolve(String(args.catalog));
   if (args["list-plants"]) {
-    process.stdout.write(`${JSON.stringify(listPlantIds(catalogPath))}\n`);
+    process.stdout.write(`${JSON.stringify(planShards(listPlantIds(catalogPath), Number(args.shards)))}\n`);
     return;
+  }
+  const sharded = Number(args.shards) > 0;
+  if (sharded && !args.plant) {
+    throw new Error("--shards needs --plant <shard>");
   }
   const report = runPlantedFailures({
     repo: path.resolve(String(args.repo)),
@@ -79,7 +84,8 @@ function main() {
     workRoot: process.env.RUNNER_TEMP
       ? path.join(process.env.RUNNER_TEMP, "planted-failures")
       : undefined,
-    onlyPlant: args.plant ? String(args.plant) : undefined,
+    onlyPlant: args.plant && !sharded ? String(args.plant) : undefined,
+    shard: sharded ? String(args.plant) : undefined,
     controlOnly: Boolean(args["control-only"]),
     skipControl: Boolean(args["skip-control"]),
   });

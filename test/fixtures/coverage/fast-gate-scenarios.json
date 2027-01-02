@@ -1,0 +1,66 @@
+{
+  "fast-gate-self-test": {
+    "runs-on": "[\"ubuntu-latest\"]",
+    "lint-command": "python3 -m py_compile hello.py run_tests.py",
+    "test-command": "python3 run_tests.py",
+    "build-command": "python3 -c \"import hello\"",
+    "docs-command": "test -f README.md",
+    "working-directory": "fixtures/tiny-project",
+    "instance-id": "fast-gate",
+    "timeout-minutes": 15
+  },
+  "static-check-pass-self-test": {
+    "runs-on": "[\"ubuntu-latest\"]",
+    "lint-command": "python3 -m py_compile app.py",
+    "test-command": "python3 -c \"import app\"",
+    "build-command": "python3 -c \"import app\"",
+    "docs-command": "test -f app.py",
+    "working-directory": "fixtures/static-check-pass",
+    "static-check": "enforce",
+    "instance-id": "static-check-pass",
+    "timeout-minutes": 15
+  },
+  "build-before-test-self-test": {
+    "runs-on": "[\"ubuntu-latest\"]",
+    "lint-command": "python3 -m py_compile hello.py run_tests.py",
+    "test-command": "python3 run_tests.py",
+    "build-command": "python3 -c \"import hello\"",
+    "docs-command": "test -f README.md",
+    "working-directory": "fixtures/tiny-project",
+    "build-before-test": true,
+    "shadow-reuse": true,
+    "instance-id": "build-before-test",
+    "timeout-minutes": 15
+  },
+  "history-self-test": {
+    "runs-on": "[\"ubuntu-latest\"]",
+    "lint-command": "test \"$(git -C \"${GITHUB_WORKSPACE}\" rev-parse --is-shallow-repository)\" = false && python3 -m py_compile app.py",
+    "test-command": "test \"$(git -C \"${GITHUB_WORKSPACE}\" rev-parse --is-shallow-repository)\" = false && python3 -c \"import app\"",
+    "build-command": "test \"$(git -C \"${GITHUB_WORKSPACE}\" rev-parse --is-shallow-repository)\" = false && python3 -c \"import app\"",
+    "docs-command": "test -f app.py",
+    "working-directory": "fixtures/static-check-pass",
+    "static-check": "enforce",
+    "shadow-reuse": true,
+    "instance-id": "history",
+    "timeout-minutes": 15
+  },
+  "zero-work-report-self-test": {
+    "runs-on": "[\"ubuntu-latest\"]",
+    "lint-command": "python3 -c \"print('lint')\"",
+    "test-command": "python3 run_tests.py",
+    "docs-command": "test -f README.md",
+    "working-directory": "fixtures/zero-tests",
+    "zero-work-guard": "report",
+    "instance-id": "zero-work-report",
+    "timeout-minutes": 15
+  },
+  "zero-work-off-self-test": {
+    "runs-on": "[\"ubuntu-latest\"]",
+    "lint-command": "python3 -c \"print('lint')\"",
+    "test-command": "python3 run_tests.py",
+    "docs-command": "test -f README.md",
+    "working-directory": "fixtures/zero-tests",
+    "instance-id": "zero-work-off",
+    "timeout-minutes": 15
+  }
+}

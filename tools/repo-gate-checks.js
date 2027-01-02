@@ -18,6 +18,8 @@ const { trustFor, saveRecord, findRecord } = require("../lib/reuse-store");
 
 const { aggregate } = require("../lib/escape-ledger");
 
+const coverage = require("./coverage-gate");
+
 const ROOT = path.resolve(__dirname, "..");
 
 const greenNeeds = {
@@ -108,6 +110,16 @@ const checks = [
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }
+    },
+  },
+  {
+    rule: "coverage-manifest",
+    run: (doc) => {
+      const ctx = coverage.load();
+      if (doc.dropped_check) {
+        ctx.ci.jobs["self-tests"].steps.pop();
+      }
+      return coverage.checkManifest(ctx).join("; ");
     },
   },
 ];

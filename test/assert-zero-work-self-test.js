@@ -1,5 +1,7 @@
 "use strict";
 
+const { listRunJobs } = require("./list-run-jobs");
+
 const token = process.env.GITHUB_TOKEN || "";
 const repo = process.env.GITHUB_REPOSITORY || "";
 const runId = process.env.GITHUB_RUN_ID || "";
@@ -7,27 +9,7 @@ const api = process.env.GITHUB_API_URL || "https://api.github.com";
 const mode = process.argv[2] || "";
 
 async function jobs() {
-  /** @type {{ name: string, conclusion?: string }[]} */
-  const all = [];
-  for (let page = 1; page <= 10; page += 1) {
-    const response = await fetch(`${api}/repos/${repo}/actions/runs/${runId}/jobs?per_page=100&page=${page}`, {
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-      },
-    });
-    if (!response.ok) {
-      throw new Error(`listing workflow jobs failed: ${response.status}`);
-    }
-    const body = await response.json();
-    const batch = body.jobs || [];
-    all.push(...batch);
-    if (batch.length < 100) {
-      break;
-    }
-  }
-  return new Map(all.map((job) => [job.name, job]));
+  return new Map((await listRunJobs({ api, repo, runId, token })).map((job) => [job.name, job]));
 }
 
 /**

@@ -25,6 +25,9 @@ async function main() {
   const map = await jobs();
   if (mode === "off") {
     const changes = map.get("fast-gate-self-test / changes");
+    if (!changes) {
+      throw new Error("fast-gate-self-test / changes is missing");
+    }
     const steps = (changes && changes.steps) || [];
     const ran = steps.find((step) => step.name === "Run static-check");
     if (ran && ran.conclusion !== "skipped") {

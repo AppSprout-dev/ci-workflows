@@ -53,7 +53,11 @@ The required check name is usually `ci / ci-gate` or `fast-gate / ci-gate`, depe
 
 Pull requests land on `main` only after this repository's CI is green. The workflow file is [`.github/workflows/ci.yml`](.github/workflows/ci.yml). It runs on `push` to `main`, on `pull_request`, and on `merge_group`.
 
-Every CI job still reports its own result. The stable aggregate check is the job named `ci-gate`. That job runs even when an earlier job failed, and it passes only when every listed CI job succeeded. Use `ci-gate` as the one required status check.
+Related checks share jobs. [`.github/ci-coverage.json`](.github/ci-coverage.json) lists every check this workflow ran before v0.5.0 and where it runs now. The stable aggregate check is the job named `ci-gate`. That job runs even when an earlier job failed. It passes only when every listed CI job succeeded, every manifest entry is still present and unchanged in `ci.yml`, and each of those steps succeeded in the run. Use `ci-gate` as the one required status check.
+
+Two live `fast-gate` calls cover the parallel and build-before-test layouts, and both force full CI so a docs-only pull request still exercises them. `node test/replay-self-tests.js` runs all six original `fast-gate` scenarios with their original inputs through the current `fast-gate.yml` and applies the original assertions. `node tools/coverage-gate.js check` validates the manifest locally. To change a covered step on purpose, update its entry and the `BASELINE_DIGEST` in `tools/coverage-gate.js` in the same pull request.
+
+When a push to `main` lands the exact commit that a merge queue run verified in the last 24 hours, CI reuses that run. `ci-gate` looks the run up again and requires every covered check in it to have succeeded. Any doubt runs everything.
 
 A merge queue, once enabled by the maintainer, tests the queued combination on a temporary merge-group commit before anything lands on `main`. The `merge_group` trigger is what makes `ci-gate` report for that commit. After a push to `main`, the same workflow writes a short merge record to the `ci-gate` job summary: the commit, the associated pull requests, and whether this CI run found that `main` broke.
 
@@ -112,7 +116,7 @@ The guard stays opt-in. A caller repository switches it from `off` to `report` o
 
 Callers run that check as one job by default, so a self-hosted caller does not fan out across runners. Set `parallel: true` to run each plant in its own job. That matrix is for this repository's GitHub-hosted self-tests. GitHub caps a matrix at 256 jobs, so a parallel catalog may list at most 256 plants. Each plant `id` must be 1-64 characters from `[A-Za-z0-9._-]`, because the id becomes an artifact and directory name. Any other id fails closed.
 
-This repository runs that check on a schedule and on pull requests, on standard GitHub-hosted runners, with `parallel: true`. Other repositories stay opt-in. A repository turns the workflow on with a catalog at `.ci/plants/catalog.json` and a caller workflow only after evidence that the negative control is green and each plant goes red for the expected reason. That evidence is a `planted-failures.json` from the run. The repository owner decides, after the shared-workflows maintainer reviews that evidence. `timeout-minutes` is required. Plants should use the fast gate only.
+This repository runs that check on a schedule and on pull requests, on standard GitHub-hosted runners, with `parallel: true` and `shards: 3`, which packs the plants into three jobs. The final job still requires a result for every plant in the catalog. Other repositories stay opt-in. A repository turns the workflow on with a catalog at `.ci/plants/catalog.json` and a caller workflow only after evidence that the negative control is green and each plant goes red for the expected reason. That evidence is a `planted-failures.json` from the run. The repository owner decides, after the shared-workflows maintainer reviews that evidence. `timeout-minutes` is required. Plants should use the fast gate only.
 
 ## How to roll out a change safely
 

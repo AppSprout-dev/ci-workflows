@@ -50,9 +50,23 @@ function main() {
   const plants = [];
   let missed = false;
   let errored = false;
+  // A shard report holds several plants under the shard's own directory.
+  /** @type {Map<string, any>} */
+  const byId = new Map();
+  const dirs = fs.existsSync(args.plants) ? fs.readdirSync(args.plants) : [];
+  for (const dir of dirs) {
+    const file = path.join(args.plants, dir, "planted-failures.json");
+    if (!ids.includes(dir) && /^shard-\d+-of-\d+$/.test(dir) && fs.existsSync(file)) {
+      const report = readReport(file);
+      for (const entry of Array.isArray(report.plants) ? report.plants : []) {
+        byId.set(entry.id, byId.has(entry.id) ? { ...entry, observed: "plant reported twice", result: "error" } : entry);
+      }
+    }
+  }
   for (const id of ids) {
     const reportPath = path.join(args.plants, id, "planted-failures.json");
-    if (!fs.existsSync(reportPath)) {
+    const fromShard = byId.get(id);
+    if (!fromShard && !fs.existsSync(reportPath)) {
       plants.push({
         id,
         expected: "red",
@@ -62,7 +76,7 @@ function main() {
       errored = true;
       continue;
     }
-    const report = readReport(reportPath);
+    const report = fromShard ? { plants: [fromShard] } : readReport(reportPath);
     /** @type {{ id: string, expected: string, observed: string, result: string }[]} */
     const reported = Array.isArray(report.plants) ? report.plants : [];
     const plant = reported.find((entry) => entry.id === id);

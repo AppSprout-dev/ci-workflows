@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "gate": {
-    "command": "npm ci && python3 -m pip install --user pytest && node tools/repo-gate.js",
+    "command": "npm ci --prefer-offline --no-audit --no-fund && (python3 -m pytest --version >/dev/null 2>&1 || python3 -m pip install --user pytest) && node tools/repo-gate.js",
     "shell": "bash",
     "summary_path": "ci-summary.json"
   },
@@ -260,6 +260,25 @@
         }
       },
       "targets": "runner-env",
+      "source": "v0.5.0 audit"
+    },
+    {
+      "id": "v050-dropped-check",
+      "what": "Drop a consolidated CI step that the coverage manifest requires",
+      "change": {
+        "type": "replace",
+        "file": "fixtures/repo-gate/v050.json",
+        "find": "\"dropped_check\": false",
+        "replace": "\"dropped_check\": true",
+        "expect_matches": 1
+      },
+      "expect": {
+        "gate": "red",
+        "signal": {
+          "rule": "coverage-manifest"
+        }
+      },
+      "targets": "coverage manifest",
       "source": "v0.5.0 audit"
     }
   ]

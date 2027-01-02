@@ -1,6 +1,25 @@
 "use strict";
 
 /**
+ * SELF_TEST_ALIASES maps an original job name to the consolidated job that
+ * now carries it.
+ * @param {{ name: string, conclusion?: string }[]} jobs
+ */
+function withAliases(jobs) {
+  const aliases = JSON.parse(process.env.SELF_TEST_ALIASES || "{}");
+  /** @type {any[]} */
+  const out = [...jobs];
+  for (const [original, target] of Object.entries(aliases)) {
+    for (const job of jobs) {
+      if (job.name === target || job.name.startsWith(`${target} / `)) {
+        out.push({ ...job, name: original + job.name.slice(String(target).length) });
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * @param {{
  *   api: string,
  *   repo: string,
@@ -11,6 +30,20 @@
  * @returns {Promise<{ name: string, conclusion?: string, id?: number, steps?: { name?: string, conclusion?: string }[] }[]>}
  */
 async function listRunJobs(input) {
+  return withAliases(await fetchRunJobs(input));
+}
+
+/**
+ * @param {{
+ *   api: string,
+ *   repo: string,
+ *   runId: string,
+ *   token: string,
+ *   fetchImpl?: typeof fetch
+ * }} input
+ * @returns {Promise<{ name: string, conclusion?: string, id?: number, steps?: { name?: string, conclusion?: string }[] }[]>}
+ */
+async function fetchRunJobs(input) {
   const fetchImpl = input.fetchImpl || fetch;
   /** @type {{ name: string, conclusion?: string, id?: number, steps?: { name?: string, conclusion?: string }[] }[]} */
   const all = [];

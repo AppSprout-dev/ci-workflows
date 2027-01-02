@@ -65,8 +65,24 @@ function listTests() {
     .map((name) => path.join("test", name));
 }
 
+/**
+ * Runs the canary test alone first. A red canary already fails the gate.
+ * A green canary is followed by the full suite.
+ */
 function runTests() {
   const files = listTests();
+  const canary = path.join("test", "canary.test.js");
+  if (files.includes(canary)) {
+    const first = runTestFiles([canary]);
+    if (first.status !== 0) {
+      return first;
+    }
+  }
+  return runTestFiles(files);
+}
+
+/** @param {string[]} files */
+function runTestFiles(files) {
   const junitPath = path.join(ROOT, "junit.xml");
   if (!files.length) {
     fs.writeFileSync(
@@ -84,53 +100,12 @@ function runTests() {
 }
 
 function main() {
-  const early = runFixtureChecks();
+  // With no tests at all, the zero-work guard below reports the failure.
+  const early = listTests().length ? runFixtureChecks() : null;
   if (early) {
     fail(early.message, { job: "repo-gate", rule: early.rule });
   }
-  const tests = runTests();
-  const countPath = path.join(ROOT, "work-count-test.json");
-  const { count } = countWork({
-    job: "test",
-    junitPath: path.join(ROOT, "junit.xml"),
-    outputPath: countPath,
-  });
-  const gate = evaluate(
-    {
-      changes: { result: "success", outputs: { run_heavy: "true", docs_only: "false" } },
-      docs: { result: "success" },
-      lint: { result: "success" },
-      test: { result: tests.status === 0 ? "success" : "failure" },
-      build: { result: "success" },
-    },
-    {
-      lint: "lint",
-      test: "test",
-      build: "build",
-      zeroWorkGuard: "enforce",
-      zeroWorkJobs: ["test"],
-      workCounts: { test: count },
-    },
-  );
-  if (!gate.ok) {
-    const zero = gate.rows.find((row) => row.verdict === "FAIL" && String(row.reason).includes("zero-work"));
-    if (zero) {
-      fail(zero.reason, { job: "ci-gate", rule: "zero-work", actual: String(count.executed) });
-    }
-    const failures = fs.existsSync(path.join(ROOT, "junit.xml"))
-      ? parseJunit(fs.readFileSync(path.join(ROOT, "junit.xml"), "utf8"))
-      : [];
-    const first = failures[0];
-    fail(first ? first.message : "test job failed", {
-      job: "test",
-      test_id: first ? first.test_id : null,
-      rule: "test",
-    });
-  }
-  if (tests.status !== 0) {
-    fail("test job failed", { job: "test", rule: "test" });
-  }
-
+  // Cheap fixture checks first, so a plant aimed at one fails fast.
   const failClosed = fs.readFileSync(path.join(ROOT, "fixtures/repo-gate/fail-closed.txt"), "utf8").trim();
   try {
     parseBoolean(failClosed, "fail-closed", { defaultValue: false });
@@ -216,6 +191,49 @@ function main() {
     });
   }
   cleanStaticFixture();
+
+  const tests = runTests();
+  const countPath = path.join(ROOT, "work-count-test.json");
+  const { count } = countWork({
+    job: "test",
+    junitPath: path.join(ROOT, "junit.xml"),
+    outputPath: countPath,
+  });
+  const gate = evaluate(
+    {
+      changes: { result: "success", outputs: { run_heavy: "true", docs_only: "false" } },
+      docs: { result: "success" },
+      lint: { result: "success" },
+      test: { result: tests.status === 0 ? "success" : "failure" },
+      build: { result: "success" },
+    },
+    {
+      lint: "lint",
+      test: "test",
+      build: "build",
+      zeroWorkGuard: "enforce",
+      zeroWorkJobs: ["test"],
+      workCounts: { test: count },
+    },
+  );
+  if (!gate.ok) {
+    const zero = gate.rows.find((row) => row.verdict === "FAIL" && String(row.reason).includes("zero-work"));
+    if (zero) {
+      fail(zero.reason, { job: "ci-gate", rule: "zero-work", actual: String(count.executed) });
+    }
+    const failures = fs.existsSync(path.join(ROOT, "junit.xml"))
+      ? parseJunit(fs.readFileSync(path.join(ROOT, "junit.xml"), "utf8"))
+      : [];
+    const first = failures[0];
+    fail(first ? first.message : "test job failed", {
+      job: "test",
+      test_id: first ? first.test_id : null,
+      rule: "test",
+    });
+  }
+  if (tests.status !== 0) {
+    fail("test job failed", { job: "test", rule: "test" });
+  }
 
   writeJson(path.join(ROOT, "ci-summary.json"), {
     schema_version: "1.2.0",

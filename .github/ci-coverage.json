@@ -1,0 +1,1166 @@
+{
+ "format_version": 1,
+ "baseline": {
+  "triggers": [
+   "push",
+   "pull_request",
+   "merge_group"
+  ],
+  "suite_step": "Node tests and dist check",
+  "plants": [
+   "zero-tests-renamed-folder",
+   "failing-assertion",
+   "required-job-removed-from-needs",
+   "fail-closed-misspelled",
+   "path-decide-true-uppercase",
+   "static-check-new-finding",
+   "baseline-grows-without-override",
+   "paid-without-approved"
+  ],
+  "checks": {
+   "lint": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Check out full history",
+      "digest": "365aa0340dcfc038feab5dea02c01cfe428548eda745c52ac064e6a1061e2797"
+     },
+     {
+      "name": "Set up Node",
+      "digest": "9e4b263f2af8b7fa4659378834966904b8b4defef7fc7658fb4078e3a0ba2be9"
+     },
+     {
+      "name": "Install actionlint and shellcheck",
+      "digest": "61ed76943005318c2b87aad6fa9e2461525d02d1531895964846210a146799e9"
+     },
+     {
+      "name": "actionlint",
+      "digest": "9261afdade3fff1fc66b0793129146ded70b7d0ac83bf5c746e9c72451e8f7f1"
+     },
+     {
+      "name": "shellcheck",
+      "digest": "a072c700d43d637b48ddb0a1ed38a6d8e96838651adc5230c6dbedfab3582e2f"
+     },
+     {
+      "name": "Install PowerShell and PSScriptAnalyzer",
+      "digest": "e51edf5e4057ffd24c23915eca4b2e0ca2a8fab40b62672c976618897b66a2ec"
+     },
+     {
+      "name": "Install pytest",
+      "digest": "e85e81edb84e041cb8f3fc287ba3ee6622288f5f04c84369f88130f3ca1762e2"
+     },
+     {
+      "name": "Node tests and dist check",
+      "contains": [
+       "set -euo pipefail",
+       "npm ci",
+       "node --test ",
+       "test/*.test.js",
+       "npm run typecheck",
+       "npm run bundle:check"
+      ]
+     }
+    ]
+   },
+   "runner-env-linux": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Run runner-env twice and prove the second run is warm",
+      "digest": "4a24736dac062d2f8dbacaafdb5a8825d0e2e6b8dec8c6c0a022092d4a02308d"
+     },
+     {
+      "name": "Stubbed rustup proxies stay usable or fall back onto PATH",
+      "digest": "8caeb33dc13add2612106264a7727b822e3ae028841ad8205582a43091cbe293"
+     },
+     {
+      "name": "Existing, second-call, and non-.NET jobs keep working",
+      "digest": "e1af91e50a806f2e2c5a877c6e30a068683ce45cca9b3300fa2bb371d9c59143"
+     }
+    ]
+   },
+   "runner-env-windows": {
+    "runner": "windows-latest",
+    "steps": [
+     {
+      "name": "Run pwsh runner-env twice and prove the second run is warm",
+      "digest": "9cee351b53340aaea27b9293e3095dbdc7d192befad701042d9182aa5f345dbe"
+     },
+     {
+      "name": "Stubbed rustup proxies stay usable or fall back onto PATH",
+      "digest": "ea15a046481df744ad18dded557ddbd12e8aeefffd65dca803faa3e4098bd4e4"
+     },
+     {
+      "name": "Existing, second-call, and non-.NET jobs keep working",
+      "digest": "2caeea95d41c7c5bdc3ff792662dac4c2535a82886ca57b2d0e68379459c3003"
+     },
+     {
+      "name": "PSScriptAnalyzer on Windows",
+      "digest": "122e4d9c562341a042e0134128a4ee8bbcb72a9ac280ad4f1cb34bbfb1fda36e"
+     }
+    ]
+   },
+   "runner-env-windows-powershell": {
+    "runner": "windows-latest",
+    "steps": [
+     {
+      "name": "Remove pwsh from PATH and prove Windows PowerShell 5.1",
+      "digest": "466a72a747c5cc635329809389341f1ed981aece1a6c7c8f5d510b51d321b4bc"
+     },
+     {
+      "name": "Run runner-env under Windows PowerShell 5.1",
+      "digest": "8606001f88dedfa01433b35c7f51d0b9022ffc9c529e6d5b22454774fbe2f657"
+     },
+     {
+      "name": "Dispatch setup.ps1 the same way the composite action does",
+      "digest": "00901590e3b94e4bad31961f22031a219fe4c226d17e61b60ce4727ba2f95167"
+     }
+    ]
+   },
+   "runner-env-windows-keep-dotnet": {
+    "runner": "windows-latest",
+    "steps": [
+     {
+      "name": "Record the existing SDK",
+      "digest": "93a81c51b732e908a01ad7066b60ab5a74a81a856c49916b64ed6ab5fb8c1d55"
+     },
+     {
+      "name": "runner-env must reuse the existing SDK",
+      "digest": "e7682e0d978a044243d2cbd5e02f80fff2df641204c70bd3a6272a63e6781174"
+     },
+     {
+      "name": "Composite action skipped the SDK install",
+      "digest": "4b2b2ea6e8f66f8cce6744181cd1795b13cf9bea6ab0fd65f26312becb48d8ac"
+     },
+     {
+      "name": "Existing dotnet was not replaced",
+      "digest": "f0092f01c0ce5d5368da6e042b194e2411b42c158aa79dd08704985947d12b77"
+     }
+    ]
+   },
+   "gate-and-guard": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "ci-gate fails when a needed job fails",
+      "suite": [
+       "*"
+      ]
+     },
+     {
+      "name": "paid-gpu guard denies anything other than APPROVED",
+      "digest": "235ada97a46f72bb570c8d6a4cecbff85365ba688b12957968d5dadcac101e7d"
+     },
+     {
+      "name": "paid-gpu guard accepts APPROVED",
+      "digest": "d18677fbc7d0555b8eee9ebf511b29eb6c52f85cc109282b4b1f8d4ceca6ee72"
+     },
+     {
+      "name": "ci-gate fail-closed passes when every required job succeeded",
+      "digest": "dd4cc76eaab510d2b68775c7b04245eec8d9fa4ac3adbe2f0d7045f69f980f29"
+     },
+     {
+      "name": "ci-gate fail-closed fails when a required job fails",
+      "digest": "5f8e1223c063eb982e8c82da17491b99b26deecb787b11bf473ddc102a42a3a1"
+     },
+     {
+      "name": "ci-gate fail-closed fails when a required job is skipped",
+      "digest": "6ed633efe1c6683822bf3655a7036e3eb317b54480f3172f7568d055a89377dd"
+     },
+     {
+      "name": "ci-gate zero-work enforce fails a zero-test success",
+      "digest": "9760f797481f0e5c50e814a83c19be9a7e3f7ab8062f2c3d570d5278ba8fa4f3"
+     },
+     {
+      "name": "ci-gate fail-closed fails when a required job is cancelled",
+      "digest": "e9e4db676f652e97c0d2450e8286e1e4f37036e14e1bf2fcfcb2be31d42ca8a3"
+     }
+    ]
+   },
+   "fast-gate-self-test": {
+    "scenario": "8420dac78158c5c9a10940328825cb9a54c4f0c2ae0e7fd04ce32e1445c095d8",
+    "live_with": {
+     "working-directory": "fixtures/static-check-pass"
+    },
+    "live_without": [
+     "build-before-test",
+     "zero-work-guard"
+    ],
+    "live_contains": {
+     "lint-command": [
+      "python3 -m py_compile"
+     ],
+     "test-command": [
+      "cd ../tiny-project && python3 run_tests.py"
+     ],
+     "build-command": [
+      "python3 -c \"import hello\""
+     ],
+     "docs-command": [
+      "README.md"
+     ]
+    }
+   },
+   "mixed-self-test-ran-heavy": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Mixed change ran lint, test, and build",
+      "digest": "b9b69390e8de7d62101ecd55818e293bb2b8ac17f8a53d98de56504a4fdefee8"
+     },
+     {
+      "name": "Default static-check off leaves changes unchanged",
+      "digest": "41691931971a8c174920cbfc51a4a284fc892470f125fe446b41a0776ae1987d",
+      "aliases": {
+       "fast-gate-self-test": "build-before-test-self-test"
+      }
+     }
+    ]
+   },
+   "static-check-pass-self-test": {
+    "scenario": "a287d4be109c27046ddf66963575ab071c759eaa8be182206e150914ade1f75c",
+    "live_with": {
+     "static-check": "enforce",
+     "working-directory": "fixtures/static-check-pass"
+    },
+    "live_without": [
+     "build-before-test"
+    ],
+    "live_contains": {
+     "lint-command": [
+      "python3 -m py_compile app.py"
+     ],
+     "test-command": [
+      "python3 -c \"import app\""
+     ],
+     "build-command": [
+      "python3 -c \"import app\""
+     ],
+     "docs-command": [
+      "test -f app.py"
+     ]
+    }
+   },
+   "static-check-pass-ran-heavy": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Passing static-check still ran lint, test, and build",
+      "digest": "fe24db1194ac4b9cb1e1f6bca1850da85c57a6f8d1e4198e517557e52308aedd",
+      "aliases": {
+       "static-check-pass-self-test": "fast-gate-self-test"
+      }
+     }
+    ]
+   },
+   "build-before-test-self-test": {
+    "scenario": "bc5edd6c89ee0816324a94c03b17d9e3d170b36868ebed3fcf1488bbf5c23741",
+    "live_with": {
+     "shadow-reuse": true,
+     "build-before-test": true,
+     "working-directory": "fixtures/tiny-project"
+    },
+    "live_without": [
+     "static-check"
+    ],
+    "live_contains": {
+     "lint-command": [
+      "python3 -m py_compile"
+     ],
+     "test-command": [
+      "python3 run_tests.py"
+     ],
+     "build-command": [
+      "python3 -c \"import hello\""
+     ],
+     "docs-command": [
+      "README.md"
+     ]
+    }
+   },
+   "build-before-test-ran": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "build-before-test ran test-after-build and recorded a shadow prediction",
+      "digest": "da2e385a14281ecde457cd27e6e53213f0d62f862929f970c32efe0e053daec2"
+     }
+    ]
+   },
+   "history-self-test": {
+    "scenario": "18c3d7191cac50d790f9c247e8dd26acfc184a70536c65419396050f468324f3",
+    "live_with": {
+     "static-check": "enforce",
+     "shadow-reuse": true,
+     "working-directory": "fixtures/static-check-pass"
+    },
+    "live_without": [
+     "build-before-test"
+    ],
+    "live_contains": {
+     "lint-command": [
+      "test \"$(git -C \"${GITHUB_WORKSPACE}\" rev-parse --is-shallow-repository)\" = false",
+      "python3 -m py_compile app.py"
+     ],
+     "test-command": [
+      "test \"$(git -C \"${GITHUB_WORKSPACE}\" rev-parse --is-shallow-repository)\" = false",
+      "python3 -c \"import app\""
+     ],
+     "build-command": [
+      "test \"$(git -C \"${GITHUB_WORKSPACE}\" rev-parse --is-shallow-repository)\" = false",
+      "python3 -c \"import app\""
+     ],
+     "docs-command": [
+      "test -f app.py"
+     ]
+    }
+   },
+   "history-self-test-ran": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "static-check and shadow-reuse jobs kept full history",
+      "digest": "ddf3525464870e7b0564440727de8c7dec87431180530cea1e479757b96954fa",
+      "aliases": {
+       "history-self-test": "fast-gate-self-test",
+       "existing-baseline-self-test": "self-tests"
+      }
+     }
+    ]
+   },
+   "existing-baseline-self-test": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Existing baseline passes with full history and fails closed when shallow",
+      "digest": "ed2dffaf0c29aac3b6a42569f53f884eb71ef888e3b73b7ccd20e701b75cbe4b"
+     },
+     {
+      "name": "Shadow reuse predicts would-reuse when the base commit is present",
+      "digest": "bd994475850babeaba60185360a5cc4553586c236e5570027e8e7796d3bf7c75"
+     }
+    ]
+   },
+   "static-check-fail-self-test": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Failing check is a failure, never a pass",
+      "digest": "143ad102ae32ca55aa0b5f9863162a815f763c2a13184198543cbe0097da6a23"
+     },
+     {
+      "name": "ci-gate fails when changes failed after static-check",
+      "digest": "757ca1b64d51857ba946b1db5fe8bcc87cf9f117412ea07bf120674912c97601"
+     }
+    ]
+   },
+   "static-check-docs-only-skip": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Docs-only records skipped-docs-only and does not run tools",
+      "digest": "611fa86f0d7fb4fe509d833a77f85a8555afee25f850ad4436389be38d536917"
+     }
+    ]
+   },
+   "docs-only-self-test": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Build path filters",
+      "digest": "942705024a02659c1b40002933bf683e8f546b14310c91558eca35a82a1c356a"
+     },
+     {
+      "name": "Prepare a README-only history",
+      "digest": "44db938cf36303b947a792bf114312a182559fd13e7cc6adc9d267114aef8e77"
+     },
+     {
+      "name": "Match the README-only change",
+      "digest": "88895f55565e7aa2339a55ab709188f4e7a1de8537320b3e0a32382b7cc59463"
+     },
+     {
+      "name": "Decide the README-only change",
+      "digest": "e604ee9664f8bcf335c055360fd5692a752e7524a38872d87f86dbb51050b4dc"
+     },
+     {
+      "name": "README-only change is docs-only",
+      "digest": "52170da241dd2686ff6f220b417d505d5edce02616739bf398bc89cb0f3a44b1"
+     },
+     {
+      "name": "ci-gate passes when docs-only skips lint, test, and build",
+      "digest": "0378e08a4fbf3e1534bab8c1d2a8b42c72e9716e140ef90cfa1d6147d783c593"
+     },
+     {
+      "name": "Docs-only is not applicable under the zero-work guard",
+      "digest": "ffc39bcd94bd52609d638df282d1081ebf2444fc26ab6fa4f1b6cc79e1ce29a4"
+     },
+     {
+      "name": "Prepare a mixed history",
+      "digest": "6c89f0a1da333180d2fa9f26ffd7d273d0dc55c74f14893d11d91f7502189e9e"
+     },
+     {
+      "name": "Match the mixed change",
+      "digest": "83a9f20c877eb9a667c4b3e7e9d9a6c4182d670c59e1d84a271231b6701597de"
+     },
+     {
+      "name": "Decide the mixed change",
+      "digest": "a3a34ab8751ee93b04c6d720678fff39254182e7a62eb2de712a78345685c96e"
+     },
+     {
+      "name": "Mixed change runs full CI",
+      "digest": "25a6014adf3ee0d0e858a0b779825837e854246feed4aabe1090ff564a0b6a28"
+     },
+     {
+      "name": "ci-gate fails when a mixed change skips lint, test, and build",
+      "digest": "9837e1aba012b0db83dd6adcbff68a8ec38934320fd9a0a846db121a414bb647"
+     }
+    ]
+   },
+   "static-check-linux": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Language fixtures, baseline ratchet, and CLI",
+      "suite": [
+       "test/static-check.test.js"
+      ]
+     },
+     {
+      "name": "Bundled CLI runs from a fresh directory",
+      "digest": "b2920384252834b990297ea308e56936855a853fe6c1c90deed3ece6256ebaa6"
+     },
+     {
+      "name": "npx fetches the package from Git",
+      "digest": "2ffc1c29face0b964767bcbd8796163f36ab8bd0156833e323e3d080c4ae7eb6"
+     }
+    ]
+   },
+   "static-check-windows": {
+    "runner": "windows-latest",
+    "steps": [
+     {
+      "name": "Language fixtures, baseline ratchet, and CLI",
+      "digest": "81e505ea41d418ab5363784cdae56291d41034e66333b558414d61b59241c99e"
+     },
+     {
+      "name": "Bundled CLI runs from a fresh directory",
+      "digest": "c8b1ce752bb63e42bfcb356b6da34e161aec2826dc1e1bfa79f28b7fca7eba10"
+     }
+    ]
+   },
+   "work-count-linux": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Count files, missing reports, and stale cleanup",
+      "suite": [
+       "test/work-count.test.js",
+       "test/counts.test.js"
+      ]
+     }
+    ]
+   },
+   "work-count-windows": {
+    "runner": "windows-latest",
+    "steps": [
+     {
+      "name": "Count files, missing reports, and stale cleanup",
+      "digest": "752baf28bb6ee1a593df280813031120a71b97bd21a1298823b121df35d39517"
+     },
+     {
+      "name": "work-count runs when the caller shell is Windows PowerShell 5.1",
+      "digest": "6cf4193af725c896edaf40ed762d4d8002e6193b7cd44cb48bc0ede88a314f96"
+     }
+    ]
+   },
+   "zero-work-enforce-self-test": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Zero-test command still exits 0",
+      "digest": "74d0c4638eb6609a55a797d50577ae77282f2cc08ffb95277b76ae57cd89d3c5"
+     },
+     {
+      "name": "Count the empty run",
+      "digest": "ac7d45289d5dca5631b90bbb1a616315d6627077510aed49a7db6aee5ecd1cb8"
+     },
+     {
+      "name": "Enforce fails ci-gate for zero executed tests",
+      "digest": "b87171bdf5f792b325a712bcbb7d92f69ed934022c84f3a846a2898825d375c3"
+     },
+     {
+      "name": "A filtered run that selects nothing is the same zero-work failure",
+      "digest": "12597670e3524643488d4d12b557c1bc85bc3e24561b0f636af0abd45446430e"
+     },
+     {
+      "name": "A missing count artifact fails under enforce",
+      "digest": "6f6f279aecaebd6a2545bfb6ddaabcabaa875707c687e2e707f3d73df62a076a"
+     },
+     {
+      "name": "Unspecified zero-work-jobs fails under enforce even with no count files",
+      "digest": "e3b49992ff3a7271c368980e4413165c2ae260a87b61774bee696116bbd1b6f7"
+     },
+     {
+      "name": "build-before-test with zero executed tests fails under enforce",
+      "digest": "d3305170cde1f93e2e2dd0d64e2e63140fe96f483ec79c35a725b901fef499f2"
+     }
+    ]
+   },
+   "zero-work-report-self-test": {
+    "scenario": "b3f3b31736249b725b2a6a8c60532be493c5845ba172eec74c52ad719c8b5aff",
+    "live_with": {
+     "zero-work-guard": "report"
+    },
+    "live_without": [],
+    "live_contains": {
+     "lint-command": [
+      "python3 -c \"print('lint')\""
+     ],
+     "test-command": [
+      "cd ../zero-tests && python3 run_tests.py"
+     ],
+     "docs-command": [
+      "README.md"
+     ]
+    }
+   },
+   "zero-work-off-self-test": {
+    "scenario": "9b082c149d5d2906efdb39139185da108aeb420cdb61b7161e1b7c347927b1c8",
+    "live_with": {},
+    "live_without": [
+     "zero-work-guard"
+    ],
+    "live_contains": {
+     "lint-command": [
+      "python3 -c \"print('lint')\""
+     ],
+     "test-command": [
+      "cd ../zero-tests && python3 run_tests.py"
+     ],
+     "docs-command": [
+      "README.md"
+     ]
+    }
+   },
+   "zero-work-allow-self-test": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Place the committed allow file at the caller repo root",
+      "digest": "89aa714f4957972cc41f6477a5efa24d4ce66d10130059a9c13a5aa43f33b3a4"
+     },
+     {
+      "name": "Zero-test command still exits 0",
+      "digest": "e78e29dc484511ce20f1e24436497d2ad1011feba96e500299313858f3246318"
+     },
+     {
+      "name": "Count the empty run",
+      "digest": "ac7d45289d5dca5631b90bbb1a616315d6627077510aed49a7db6aee5ecd1cb8"
+     },
+     {
+      "name": "Allowlisted zero-test job passes ci-gate and appears in the summary",
+      "digest": "18d24bb723a988873620fdc959258598a74a5c1c63f150defd06406f8766e5c2"
+     }
+    ]
+   },
+   "zero-work-self-test-results": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Enforce fails, report and off stay green, allowlist passes",
+      "digest": "a24a1654d689c6ad3709b914c51bc575973e3a6d575460780dc9cf34e0bc83dd",
+      "aliases": {
+       "zero-work-enforce-self-test": "self-tests",
+       "zero-work-allow-self-test": "self-tests",
+       "zero-work-report-self-test": "build-before-test-self-test",
+       "zero-work-off-self-test": "fast-gate-self-test"
+      }
+     }
+    ]
+   },
+   "planted-failures-broken-gate": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "A gate that ignores failures makes the planted-failures run fail",
+      "digest": "c7d6f07eaaaf6baadb578ea84dd6f996325564c34aa1665c6a0b0ab160cf2fba"
+     }
+    ]
+   },
+   "planted-failures-self-test": {
+    "layout": {
+     "catalog": "plants/catalog.json",
+     "parallel": true
+    }
+   },
+   "v04-fail-closed-self-test": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Fail-closed selection and reuse fixtures",
+      "suite": [
+       "test/test-select.test.js",
+       "test/result-reuse.test.js",
+       "test/v04-fail-closed.test.js"
+      ]
+     }
+    ]
+   },
+   "v041-fail-closed-self-test": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Confirm cargo is available",
+      "digest": "1f3667d84d1830e3544d01cf3918bbdb0c6bf495c5bedbf22aef6bc43f0620bb"
+     },
+     {
+      "name": "Cargo selection, reuse, and local cache fixtures",
+      "suite": [
+       "test/cargo-select.test.js",
+       "test/v041-fail-closed.test.js",
+       "test/local-cache.test.js",
+       "test/pytest-import-forms.test.js"
+      ]
+     }
+    ]
+   },
+   "v042-report-mode-self-test": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Confirm cargo is available",
+      "digest": "1f3667d84d1830e3544d01cf3918bbdb0c6bf495c5bedbf22aef6bc43f0620bb"
+     },
+     {
+      "name": "Report mode never skips and surfaces would-have-missed",
+      "suite": [
+       "test/v042-report-mode.test.js"
+      ]
+     }
+    ]
+   },
+   "replay": {
+    "runner": "ubuntu-latest",
+    "steps": [
+     {
+      "name": "Replay every original fast-gate self-test",
+      "digest": "24f0b8e356a1e0f53ad9891cf0ee14ee3b7734a9f262eb20690b615f92d41de1"
+     }
+    ]
+   }
+  }
+ },
+ "coverage": {
+  "lint": {
+   "steps": {
+    "Check out full history": {
+     "job": "lint",
+     "step": "Check out full history"
+    },
+    "Set up Node": {
+     "job": "lint",
+     "step": "Set up Node"
+    },
+    "Install actionlint and shellcheck": {
+     "job": "lint",
+     "step": "Install actionlint and shellcheck"
+    },
+    "actionlint": {
+     "job": "lint",
+     "step": "actionlint"
+    },
+    "shellcheck": {
+     "job": "lint",
+     "step": "shellcheck"
+    },
+    "Install PowerShell and PSScriptAnalyzer": {
+     "job": "lint",
+     "step": "Install PowerShell and PSScriptAnalyzer"
+    },
+    "Install pytest": {
+     "job": "lint",
+     "step": "Install pytest"
+    },
+    "Node tests and dist check": {
+     "job": "lint",
+     "step": "Node tests and dist check"
+    }
+   }
+  },
+  "runner-env-linux": {
+   "steps": {
+    "Run runner-env twice and prove the second run is warm": {
+     "job": "self-tests",
+     "step": "Run runner-env twice and prove the second run is warm"
+    },
+    "Stubbed rustup proxies stay usable or fall back onto PATH": {
+     "job": "self-tests",
+     "step": "Stubbed rustup proxies stay usable or fall back onto PATH"
+    },
+    "Existing, second-call, and non-.NET jobs keep working": {
+     "job": "self-tests",
+     "step": "Existing, second-call, and non-.NET jobs keep working"
+    }
+   }
+  },
+  "runner-env-windows": {
+   "steps": {
+    "Run pwsh runner-env twice and prove the second run is warm": {
+     "job": "windows-runner-env",
+     "step": "Run pwsh runner-env twice and prove the second run is warm"
+    },
+    "Stubbed rustup proxies stay usable or fall back onto PATH": {
+     "job": "windows-runner-env",
+     "step": "Stubbed rustup proxies stay usable or fall back onto PATH"
+    },
+    "Existing, second-call, and non-.NET jobs keep working": {
+     "job": "windows-runner-env",
+     "step": "Existing, second-call, and non-.NET jobs keep working"
+    },
+    "PSScriptAnalyzer on Windows": {
+     "job": "windows-runner-env",
+     "step": "PSScriptAnalyzer on Windows"
+    }
+   }
+  },
+  "runner-env-windows-powershell": {
+   "steps": {
+    "Remove pwsh from PATH and prove Windows PowerShell 5.1": {
+     "job": "windows-runner-env",
+     "step": "Remove pwsh from PATH and prove Windows PowerShell 5.1"
+    },
+    "Run runner-env under Windows PowerShell 5.1": {
+     "job": "windows-runner-env",
+     "step": "Run runner-env under Windows PowerShell 5.1"
+    },
+    "Dispatch setup.ps1 the same way the composite action does": {
+     "job": "windows-runner-env",
+     "step": "Dispatch setup.ps1 the same way the composite action does"
+    }
+   }
+  },
+  "runner-env-windows-keep-dotnet": {
+   "steps": {
+    "Record the existing SDK": {
+     "job": "windows-runner-env",
+     "step": "Record the existing SDK"
+    },
+    "runner-env must reuse the existing SDK": {
+     "job": "windows-runner-env",
+     "step": "runner-env must reuse the existing SDK"
+    },
+    "Composite action skipped the SDK install": {
+     "job": "windows-runner-env",
+     "step": "Composite action skipped the SDK install"
+    },
+    "Existing dotnet was not replaced": {
+     "job": "windows-runner-env",
+     "step": "Existing dotnet was not replaced"
+    }
+   }
+  },
+  "gate-and-guard": {
+   "steps": {
+    "ci-gate fails when a needed job fails": {
+     "job": "lint",
+     "step": "ci-gate fails when a needed job fails"
+    },
+    "paid-gpu guard denies anything other than APPROVED": {
+     "job": "self-tests",
+     "step": "paid-gpu guard denies anything other than APPROVED"
+    },
+    "paid-gpu guard accepts APPROVED": {
+     "job": "self-tests",
+     "step": "paid-gpu guard accepts APPROVED"
+    },
+    "ci-gate fail-closed passes when every required job succeeded": {
+     "job": "self-tests",
+     "step": "ci-gate fail-closed passes when every required job succeeded"
+    },
+    "ci-gate fail-closed fails when a required job fails": {
+     "job": "self-tests",
+     "step": "ci-gate fail-closed fails when a required job fails"
+    },
+    "ci-gate fail-closed fails when a required job is skipped": {
+     "job": "self-tests",
+     "step": "ci-gate fail-closed fails when a required job is skipped"
+    },
+    "ci-gate zero-work enforce fails a zero-test success": {
+     "job": "self-tests",
+     "step": "ci-gate zero-work enforce fails a zero-test success"
+    },
+    "ci-gate fail-closed fails when a required job is cancelled": {
+     "job": "self-tests",
+     "step": "ci-gate fail-closed fails when a required job is cancelled"
+    }
+   }
+  },
+  "fast-gate-self-test": {
+   "live": "fast-gate-self-test"
+  },
+  "mixed-self-test-ran-heavy": {
+   "steps": {
+    "Mixed change ran lint, test, and build": {
+     "job": "self-test-results",
+     "step": "Mixed change ran lint, test, and build"
+    },
+    "Default static-check off leaves changes unchanged": {
+     "job": "self-test-results",
+     "step": "Default static-check off leaves changes unchanged"
+    }
+   }
+  },
+  "static-check-pass-self-test": {
+   "live": "fast-gate-self-test"
+  },
+  "static-check-pass-ran-heavy": {
+   "steps": {
+    "Passing static-check still ran lint, test, and build": {
+     "job": "self-test-results",
+     "step": "Passing static-check still ran lint, test, and build"
+    }
+   }
+  },
+  "build-before-test-self-test": {
+   "live": "build-before-test-self-test"
+  },
+  "build-before-test-ran": {
+   "steps": {
+    "build-before-test ran test-after-build and recorded a shadow prediction": {
+     "job": "self-test-results",
+     "step": "build-before-test ran test-after-build and recorded a shadow prediction"
+    }
+   }
+  },
+  "history-self-test": {
+   "live": "fast-gate-self-test"
+  },
+  "history-self-test-ran": {
+   "steps": {
+    "static-check and shadow-reuse jobs kept full history": {
+     "job": "self-test-results",
+     "step": "static-check and shadow-reuse jobs kept full history"
+    }
+   }
+  },
+  "existing-baseline-self-test": {
+   "steps": {
+    "Existing baseline passes with full history and fails closed when shallow": {
+     "job": "self-tests",
+     "step": "Existing baseline passes with full history and fails closed when shallow"
+    },
+    "Shadow reuse predicts would-reuse when the base commit is present": {
+     "job": "self-tests",
+     "step": "Shadow reuse predicts would-reuse when the base commit is present"
+    }
+   }
+  },
+  "static-check-fail-self-test": {
+   "steps": {
+    "Failing check is a failure, never a pass": {
+     "job": "self-tests",
+     "step": "Failing check is a failure, never a pass"
+    },
+    "ci-gate fails when changes failed after static-check": {
+     "job": "self-tests",
+     "step": "ci-gate fails when changes failed after static-check"
+    }
+   }
+  },
+  "static-check-docs-only-skip": {
+   "steps": {
+    "Docs-only records skipped-docs-only and does not run tools": {
+     "job": "self-tests",
+     "step": "Docs-only records skipped-docs-only and does not run tools"
+    }
+   }
+  },
+  "docs-only-self-test": {
+   "steps": {
+    "Build path filters": {
+     "job": "self-tests",
+     "step": "Build path filters"
+    },
+    "Prepare a README-only history": {
+     "job": "self-tests",
+     "step": "Prepare a README-only history"
+    },
+    "Match the README-only change": {
+     "job": "self-tests",
+     "step": "Match the README-only change"
+    },
+    "Decide the README-only change": {
+     "job": "self-tests",
+     "step": "Decide the README-only change"
+    },
+    "README-only change is docs-only": {
+     "job": "self-tests",
+     "step": "README-only change is docs-only"
+    },
+    "ci-gate passes when docs-only skips lint, test, and build": {
+     "job": "self-tests",
+     "step": "ci-gate passes when docs-only skips lint, test, and build"
+    },
+    "Docs-only is not applicable under the zero-work guard": {
+     "job": "self-tests",
+     "step": "Docs-only is not applicable under the zero-work guard"
+    },
+    "Prepare a mixed history": {
+     "job": "self-tests",
+     "step": "Prepare a mixed history"
+    },
+    "Match the mixed change": {
+     "job": "self-tests",
+     "step": "Match the mixed change"
+    },
+    "Decide the mixed change": {
+     "job": "self-tests",
+     "step": "Decide the mixed change"
+    },
+    "Mixed change runs full CI": {
+     "job": "self-tests",
+     "step": "Mixed change runs full CI"
+    },
+    "ci-gate fails when a mixed change skips lint, test, and build": {
+     "job": "self-tests",
+     "step": "ci-gate fails when a mixed change skips lint, test, and build"
+    }
+   }
+  },
+  "static-check-linux": {
+   "steps": {
+    "Language fixtures, baseline ratchet, and CLI": {
+     "job": "lint",
+     "step": "Language fixtures, baseline ratchet, and CLI"
+    },
+    "Bundled CLI runs from a fresh directory": {
+     "job": "self-tests",
+     "step": "Bundled CLI runs from a fresh directory"
+    },
+    "npx fetches the package from Git": {
+     "job": "self-tests",
+     "step": "npx fetches the package from Git"
+    }
+   }
+  },
+  "static-check-windows": {
+   "steps": {
+    "Language fixtures, baseline ratchet, and CLI": {
+     "job": "windows-tests",
+     "step": "Language fixtures, baseline ratchet, and CLI"
+    },
+    "Bundled CLI runs from a fresh directory": {
+     "job": "windows-tests",
+     "step": "Bundled CLI runs from a fresh directory"
+    }
+   }
+  },
+  "work-count-linux": {
+   "steps": {
+    "Count files, missing reports, and stale cleanup": {
+     "job": "lint",
+     "step": "Count files, missing reports, and stale cleanup"
+    }
+   }
+  },
+  "work-count-windows": {
+   "steps": {
+    "Count files, missing reports, and stale cleanup": {
+     "job": "windows-tests",
+     "step": "Count files, missing reports, and stale cleanup"
+    },
+    "work-count runs when the caller shell is Windows PowerShell 5.1": {
+     "job": "windows-tests",
+     "step": "work-count runs when the caller shell is Windows PowerShell 5.1"
+    }
+   }
+  },
+  "zero-work-enforce-self-test": {
+   "steps": {
+    "Zero-test command still exits 0": {
+     "job": "self-tests",
+     "step": "Zero-test command still exits 0"
+    },
+    "Count the empty run": {
+     "job": "self-tests",
+     "step": "Count the empty run"
+    },
+    "Enforce fails ci-gate for zero executed tests": {
+     "job": "self-tests",
+     "step": "Enforce fails ci-gate for zero executed tests"
+    },
+    "A filtered run that selects nothing is the same zero-work failure": {
+     "job": "self-tests",
+     "step": "A filtered run that selects nothing is the same zero-work failure"
+    },
+    "A missing count artifact fails under enforce": {
+     "job": "self-tests",
+     "step": "A missing count artifact fails under enforce"
+    },
+    "Unspecified zero-work-jobs fails under enforce even with no count files": {
+     "job": "self-tests",
+     "step": "Unspecified zero-work-jobs fails under enforce even with no count files"
+    },
+    "build-before-test with zero executed tests fails under enforce": {
+     "job": "self-tests",
+     "step": "build-before-test with zero executed tests fails under enforce"
+    }
+   }
+  },
+  "zero-work-report-self-test": {
+   "live": "build-before-test-self-test"
+  },
+  "zero-work-off-self-test": {
+   "live": "fast-gate-self-test"
+  },
+  "zero-work-allow-self-test": {
+   "steps": {
+    "Place the committed allow file at the caller repo root": {
+     "job": "self-tests",
+     "step": "Place the committed allow file at the caller repo root"
+    },
+    "Zero-test command still exits 0": {
+     "job": "self-tests",
+     "step": "Allowlisted zero-test command still exits 0"
+    },
+    "Count the empty run": {
+     "job": "self-tests",
+     "step": "Count the empty allowlisted run"
+    },
+    "Allowlisted zero-test job passes ci-gate and appears in the summary": {
+     "job": "self-tests",
+     "step": "Allowlisted zero-test job passes ci-gate and appears in the summary"
+    }
+   }
+  },
+  "zero-work-self-test-results": {
+   "steps": {
+    "Enforce fails, report and off stay green, allowlist passes": {
+     "job": "self-test-results",
+     "step": "Enforce fails, report and off stay green, allowlist passes"
+    }
+   }
+  },
+  "planted-failures-broken-gate": {
+   "steps": {
+    "A gate that ignores failures makes the planted-failures run fail": {
+     "job": "self-tests",
+     "step": "A gate that ignores failures makes the planted-failures run fail"
+    }
+   }
+  },
+  "planted-failures-self-test": {
+   "live": "planted-failures-self-test"
+  },
+  "v04-fail-closed-self-test": {
+   "steps": {
+    "Fail-closed selection and reuse fixtures": {
+     "job": "lint",
+     "step": "Fail-closed selection and reuse fixtures"
+    }
+   }
+  },
+  "v041-fail-closed-self-test": {
+   "steps": {
+    "Confirm cargo is available": {
+     "job": "lint",
+     "step": "Confirm cargo is available"
+    },
+    "Cargo selection, reuse, and local cache fixtures": {
+     "job": "lint",
+     "step": "Cargo selection, reuse, and local cache fixtures"
+    }
+   }
+  },
+  "v042-report-mode-self-test": {
+   "steps": {
+    "Confirm cargo is available": {
+     "job": "lint",
+     "step": "Confirm cargo is available"
+    },
+    "Report mode never skips and surfaces would-have-missed": {
+     "job": "lint",
+     "step": "Report mode never skips and surfaces would-have-missed"
+    }
+   }
+  },
+  "replay": {
+   "steps": {
+    "Replay every original fast-gate self-test": {
+     "job": "self-tests",
+     "step": "Replay every original fast-gate self-test"
+    }
+   }
+  }
+ },
+ "jobs": {
+  "lint": {
+   "runner": "ubuntu-latest"
+  },
+  "self-tests": {
+   "runner": "ubuntu-latest"
+  },
+  "windows-runner-env": {
+   "runner": "windows-latest"
+  },
+  "windows-tests": {
+   "runner": "windows-latest"
+  },
+  "fast-gate-self-test": {
+   "uses": "./.github/workflows/fast-gate.yml",
+   "with": {
+    "force-full-ci-paths": "[\"**\"]",
+    "instance-id": "fast-gate"
+   },
+   "calls": {
+    "changes": "success",
+    "docs": "success",
+    "lint": "success",
+    "test": "success",
+    "build": "success",
+    "test-after-build": "skipped",
+    "ci-gate": "success",
+    "ci-summary": "success"
+   }
+  },
+  "build-before-test-self-test": {
+   "uses": "./.github/workflows/fast-gate.yml",
+   "with": {
+    "force-full-ci-paths": "[\"**\"]",
+    "instance-id": "build-before-test"
+   },
+   "calls": {
+    "changes": "success",
+    "docs": "success",
+    "lint": "success",
+    "test": "skipped",
+    "build": "success",
+    "test-after-build": "success",
+    "ci-gate": "success",
+    "ci-summary": "success"
+   }
+  },
+  "self-test-results": {
+   "runner": "ubuntu-latest",
+   "needs": [
+    "self-tests",
+    "fast-gate-self-test",
+    "build-before-test-self-test"
+   ]
+  },
+  "planted-failures-self-test": {
+   "uses": "./.github/workflows/planted-failures.yml",
+   "with": {
+    "catalog": "plants/catalog.json",
+    "parallel": true,
+    "shards": 3
+   },
+   "calls": {
+    "catalog": "success",
+    "control": "success",
+    "planted-failures": "success"
+   },
+   "shards": true
+  }
+ }
+}

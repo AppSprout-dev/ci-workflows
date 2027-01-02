@@ -4,6 +4,8 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const scenarios = require("./fixtures/coverage/fast-gate-scenarios.json");
+const manifest = require("../.github/ci-coverage.json");
 
 const ci = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/ci.yml"), "utf8");
 const fastGate = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/fast-gate.yml"), "utf8");
@@ -21,55 +23,44 @@ function jobBlock(yaml, job) {
   return next === -1 ? rest : rest.slice(0, next);
 }
 
+
+const original = [
+  "fast-gate-self-test",
+  "static-check-pass-self-test",
+  "build-before-test-self-test",
+  "history-self-test",
+  "zero-work-report-self-test",
+  "zero-work-off-self-test",
+];
+
 describe("ci self-test parallelism", () => {
   it("does not serialize independent fast-gate self-tests", () => {
-    const independent = [
-      "fast-gate-self-test",
-      "static-check-pass-self-test",
-      "build-before-test-self-test",
-      "history-self-test",
-      "zero-work-report-self-test",
-      "zero-work-off-self-test",
-    ];
-    for (const job of independent) {
-      const block = jobBlock(ci, job);
+    for (const job of original) {
+      assert.ok(scenarios[job]["instance-id"], `${job} is replayed`);
+      const block = jobBlock(ci, manifest.coverage[job].live);
       assert.match(block, /uses: \.\/\.github\/workflows\/fast-gate\.yml/);
-      assert.doesNotMatch(block, /\n    needs:/);
+      assert.match(block, /\n    needs: verified\n/);
       assert.match(block, /instance-id:/);
     }
-    assert.doesNotMatch(jobBlock(ci, "zero-work-allow-self-test"), /\n    needs:/);
+    assert.match(jobBlock(ci, "self-tests"), /\n    needs: verified\n/);
   });
 
   it("keeps assertion jobs dependent on the self-test they check", () => {
-    assert.match(jobBlock(ci, "mixed-self-test-ran-heavy"), /needs: fast-gate-self-test/);
-    assert.match(jobBlock(ci, "static-check-pass-ran-heavy"), /needs: static-check-pass-self-test/);
-    assert.match(jobBlock(ci, "build-before-test-ran"), /needs: build-before-test-self-test/);
-    assert.match(jobBlock(ci, "history-self-test-ran"), /needs: \[history-self-test, existing-baseline-self-test\]/);
-    const results = jobBlock(ci, "zero-work-self-test-results");
-    for (const job of [
-      "zero-work-enforce-self-test",
-      "zero-work-report-self-test",
-      "zero-work-off-self-test",
-      "zero-work-allow-self-test",
-    ]) {
-      assert.match(results, new RegExp(`- ${job}`));
+    const results = jobBlock(ci, "self-test-results");
+    for (const job of ["self-tests", ...original.map((o) => manifest.coverage[o].live)]) {
+      assert.ok(results.includes(job), job);
     }
   });
 
   it("still requires every self-test in ci-gate", () => {
     const gate = jobBlock(ci, "ci-gate");
     for (const job of [
-      "fast-gate-self-test",
+      ...original,
       "mixed-self-test-ran-heavy",
-      "static-check-pass-self-test",
       "static-check-pass-ran-heavy",
-      "build-before-test-self-test",
       "build-before-test-ran",
-      "history-self-test",
       "history-self-test-ran",
       "zero-work-enforce-self-test",
-      "zero-work-report-self-test",
-      "zero-work-off-self-test",
       "zero-work-allow-self-test",
       "zero-work-self-test-results",
       "planted-failures-self-test",
@@ -77,7 +68,10 @@ describe("ci self-test parallelism", () => {
       "v041-fail-closed-self-test",
       "v042-report-mode-self-test",
     ]) {
-      assert.match(gate, new RegExp(`- ${job}`));
+      const entry = manifest.coverage[job];
+      const hosts = entry.live ? [entry.live] : Object.values(entry.steps).map((s) => s.job);
+      assert.ok(hosts.length > 0);
+      for (const host of hosts) assert.match(gate, new RegExp(`- ${host}\n`));
     }
     assert.match(gate, /name: ci-gate/);
   });
@@ -89,7 +83,9 @@ describe("ci self-test parallelism", () => {
     assert.match(fastGate, /CACHE_SCOPE/);
     assert.match(fastGate, /fast-gate-test-\$\{\{ env\.CACHE_SCOPE \}\}/);
     const ids = [...ci.matchAll(/instance-id: ([A-Za-z0-9_-]+)/g)].map((match) => match[1]);
-    assert.equal(ids.length, 6);
+    assert.equal(ids.length, 2);
     assert.equal(new Set(ids).size, ids.length);
+    const replayed = Object.values(scenarios).map((s) => s["instance-id"]);
+    assert.equal(new Set(replayed).size, 6);
   });
 });

@@ -17,3 +17,4 @@ jobs:
       runs-on: '["ubuntu-latest"]'
       timeout-minutes: 60
       parallel: true
+      shards: 3

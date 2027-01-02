@@ -6,5 +6,6 @@
   "mode_input": "enforce",
   "reuse_writer_event": "push",
   "escape_count": 0,
-  "cargo_slot": "auto"
+  "cargo_slot": "auto",
+  "dropped_check": false
 }

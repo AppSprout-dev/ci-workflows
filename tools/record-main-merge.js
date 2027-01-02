@@ -126,6 +126,13 @@ async function run() {
     process.env.GITHUB_API_URL || "https://api.github.com",
     globalThis.fetch,
   );
+  // A reused run counts as clean only when the coverage gate itself passed.
+  const { verified, ...rest } = /** @type {Record<string, any>} */ (needs);
+  if (verified) {
+    const reused = verified.result === "success" && verified.outputs && verified.outputs.reuse === "true";
+    needs = reused ? { verified, "ci-gate": { result: process.env.GATE_RESULT || "failure" } } : needs;
+    if (!reused && !Object.keys(rest).length) needs = {};
+  }
   const record = recordFromInput({
     eventName,
     ref,
